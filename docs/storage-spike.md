@@ -25,6 +25,7 @@ Measured on 26 Dec 2026 to decide how StellarOS stores and branches things. Scri
 - **The 7 GB test disk was a file in memory, slowed to 15,000 operations and 400 MB per second**, like a
   middling SSD. For the speed test each flush also cost 1 ms. Compare the rows with each other. Do not
   read them as what a real PC will do.
+- MB, GB and KB here count in steps of 1,024.
 - The host was running other work, so small differences mean nothing.
 - "Commit" times come from a client that writes 1, 2, 3… and remembers the last number Postgres confirmed.
 - A database branch is **good** only if it starts, has every confirmed commit from before the branch, its
@@ -35,7 +36,8 @@ Names used below: *nested* = btrfs in a file on XFS. *ext4 image* = the same wit
 
 ## Branching a repo-sized tree
 
-60,000 small files plus 200 MB of large ones, 713 MB in total. Middle of five branches.
+60,000 small files plus 200 MB of large ones. That takes 713 MB on XFS and btrfs, 767 on ext4 and 1,102 on
+ZFS as set up here. Middle of five branches, or of three for the whole image.
 
 | | Make a branch | Delete it | Space per branch |
 |---|---:|---:|---:|
@@ -53,18 +55,18 @@ image and the host, or two images, neither works.
 ## Branching a busy database
 
 Postgres with four clients writing without pause, plus the counting client. Twelve branches per method,
-twice: once normal, once **hostile**, with a checkpoint every 20 ms so that data files change constantly.
+twice: once normal, once **hostile**, with checkpoints only 20 ms apart, so that data files change constantly.
 
-| Method | Good, normal | Good, hostile | Branch time | Longest commit during a branch (normal / hostile) | Usual commit (normal / hostile) |
+| Method | Good, normal | Good, hostile | Branch time (normal / hostile) | Longest commit during a branch (normal / hostile) | Usual commit (normal / hostile) |
 |---|---:|---:|---:|---:|---:|
-| XFS, plain copy of the folder | 12 of 12 | **6 of 12** | 0.3 s | 0.03 / 0.02 s | 1.4 / 1.4 ms |
-| **XFS, backup mode + reflink** | 12 of 12 | **12 of 12** | 0.4 to 1.2 s | 0.02 / 0.05 s | 1.6 / 1.5 ms |
-| btrfs snapshot | 12 of 12 | 12 of 12 | 0.05 s | 0.02 / 0.05 s | 3.2 / 4.4 ms |
-| nested, snapshot inside | 12 of 12 | 12 of 12 | 0.03 s | 0.03 / 0.06 s | 5.0 / 7.2 ms |
-| nested, reflink the live image | 12 of 12 | 12 of 12 | 0.5 to 0.9 s | **1.6 / 2.0 s** | 7.5 / 11.4 ms |
-| nested, freeze + reflink + thaw | 12 of 12 | 12 of 12 | 0.3 to 0.7 s | 0.9 / 1.9 s | 7.0 / 11.1 ms |
-| ext4 image, reflink the live image | 12 of 12 | 12 of 12 | 0.3 to 1.1 s | 0.2 / 1.0 s | 2.0 / 3.0 ms |
-| ZFS snapshot + clone | 12 of 12 | 12 of 12 | 0.1 s | 0.04 / 0.03 s | 1.8 / 2.2 ms |
+| XFS, plain copy of the folder | 12 of 12 | **6 of 12** | 0.26 / 0.79 s | 0.03 / 0.02 s | 1.4 / 1.4 ms |
+| **XFS, backup mode + reflink** | 12 of 12 | **12 of 12** | 0.42 / 1.17 s | 0.02 / 0.05 s | 1.6 / 1.5 ms |
+| btrfs snapshot | 12 of 12 | 12 of 12 | 0.05 / 0.06 s | 0.02 / 0.05 s | 3.2 / 4.4 ms |
+| nested, snapshot inside | 12 of 12 | 12 of 12 | 0.03 / 0.05 s | 0.03 / 0.06 s | 5.0 / 7.2 ms |
+| nested, reflink the live image | 12 of 12 | 12 of 12 | 0.54 / 0.95 s | **1.6 / 2.0 s** | 7.5 / 11.4 ms |
+| nested, freeze + reflink + thaw | 12 of 12 | 12 of 12 | 0.31 / 0.74 s | 0.9 / 1.9 s | 7.0 / 11.1 ms |
+| ext4 image, reflink the live image | 12 of 12 | 12 of 12 | 0.29 / 1.14 s | 0.2 / 1.0 s | 2.0 / 3.0 ms |
+| ZFS snapshot + clone | 12 of 12 | 12 of 12 | 0.08 / 0.11 s | 0.04 / 0.03 s | 1.8 / 2.2 ms |
 
 **The first row is the most important result.** The six bad branches had totals that did not add up,
 index entries that were missing, or did not start at all. In the normal test the same method looked
@@ -85,7 +87,7 @@ and the copy lives in the same server, so it is a trick for test data, not a wal
 
 ## Speed with copy-on-write underneath
 
-`pgbench`, 900 MB database, four clients, 30 seconds, three rounds in random order. Middle value. Each
+`pgbench`, database of roughly 900 MB (scale 60, size not logged), four clients, 30 seconds, three rounds in random order. Middle value. Each
 flush costs 1 ms. "After" means while one branch exists, so changed data must go to a new place.
 
 | | Transactions/s before (lowest to highest) | after | KB written per transaction before | after | Flushes per transaction before | after |
@@ -115,7 +117,7 @@ flush costs 1 ms. "After" means while one branch exists, so changed data must go
 A 2 GB file. Between rounds, random 4 KB writes while the previous copies still exist, which breaks the
 file into pieces. Then it is copied while something writes to it.
 
-| Round | XFS: pieces | XFS: copy = longest write wait | btrfs: pieces | btrfs snapshot | longest write wait | image on XFS: pieces | image copy = longest write wait |
+| Round | XFS: pieces | XFS: copy (longest write wait is about the same) | btrfs: pieces | btrfs snapshot | longest write wait | image on XFS: pieces | image copy (wait about the same) |
 |---:|---:|---:|---:|---:|---:|---:|---:|
 | 0 | 2 | 0.005 s | 4 | 0.01 s | 0.005 s | 56 | 0.1 s |
 | 1 | 47,455 | 2.3 s | 51,049 | 0.05 s | 0.03 s | 6,613 | 0.5 s |
@@ -123,10 +125,10 @@ file into pieces. Then it is copied while something writes to it.
 | 3 | 131,450 | 7.8 s | 139,791 | 0.06 s | 0.05 s | 22,058 | 1.1 s |
 | 4 | 164,052 | **8.7 s** | 178,894 | **0.05 s** | 0.07 s | 28,287 | 1.2 s |
 
-Reading the broken file from start to end ran at 161 to 179 MB/s on all three. (The disk's limit is 400.)
+Reading the broken file from start to end ran at 161 to 177 MB/s on all three. (The disk's limit is 400.)
 
-On XFS the time grows with the number of pieces, about 0.05 ms each in three separate runs, and **the file's writers wait for the
-whole copy**. Postgres splits its tables into files of at most 1 GB, which limits the wait per file. For
+On XFS the time grows with the number of pieces, about 0.05 ms each, and
+**the file's writers wait for the whole copy**. Postgres splits its tables into files of at most 1 GB, which limits the wait per file. For
 the image row the "file" is the whole image, so everything in it waits.
 
 This is why the live database is never reflinked. It is copied in full into a stopped
@@ -146,10 +148,10 @@ A reflinked image has the same btrfs ID as its original.
 - An XFS image copy does not mount next to its original unless told to (`nouuid`).
 
 **Two oddities, not explained:**
-- One mount in an early trial failed with "File exists". Three attempts to repeat it (36 mounts, plus one
-  on a reused loop device) all worked. The tests now run `btrfs device scan --forget` between setups.
+- One mount in an early trial failed with "File exists". Attempts to repeat it all worked: 24 mounts
+  with the same ID, 12 with a fresh ID and one on a reused loop device. The tests now run `btrfs device scan --forget` between setups.
 - The kernel logs "unable to release extent buffer" at unmount. It happened as often with one ordinary
-  image as with two copies (50 and 40 lines in five unmounts), so the shared ID is not the cause.
+  image as with two copies (50 and 40 lines, each in five rounds), so the shared ID is not the cause.
   `btrfs check` found no damage.
 
 ## Disk full
@@ -168,7 +170,8 @@ space, and starts Postgres again. So it shows what a restart finds, not whether 
 | nested, reserved, then reflinked once | Read-only again, like a normal image | Stays read-only until remounted | Good |
 | ext4 image | Says 4.3 GB free, write errors, Postgres stops | Writable | Good |
 
-No confirmed commit was lost in any case. The danger is an image that promises space it does not have.
+No commit that the counting client had seen confirmed was lost. "Writable" means that a new empty file could
+be created and synced. The danger is an image that promises space it does not have.
 Three rules follow:
 
 1. **Reserve the image's space** with `fallocate`, and format with `mkfs.btrfs -K` so that formatting does
@@ -191,7 +194,7 @@ Normal image, `discard=async`:
 | 60 s later | 1,505 MB | 1,509 MB |
 | After `fstrim` | 1,499 MB | 1,509 MB |
 | Image reflinked, then everything deleted in the original | 1,499 MB | 6 MB |
-| The image copy deleted | 0 MB | 6 MB |
+| The image copy deleted | about 0 MB | 6 MB |
 
 So "how full" depends on whom you ask. With a reserved image there is one honest answer: the image's size
 outside, btrfs's own numbers inside.
@@ -201,7 +204,7 @@ with 200 MB and a branch that added 50 MB: simple quotas count 200 and 50.
 
 ## Nomad volume plugin
 
-[`spike/stellar-volume`](spike/stellar-volume) is a 25-line prototype for Nomad 2.1.1's host volume plugins.
+[`spike/stellar-volume`](spike/stellar-volume) is a 21-line prototype for Nomad 2.1.1's host volume plugins.
 
 | Step | Result |
 |---|---|
@@ -210,7 +213,6 @@ with 200 MB and a branch that added 50 MB: simple quotas count 200 and 50.
 | Create a second volume as a branch of the first, run a job that reads and changes it | Works. The first still says `from-main`, the branch says `changed` |
 | Ask for a branch of `../../etc` | Refused by the plugin's own check |
 | Delete the branch | The subvolume is gone |
-| Run a job as root | Refused by Nomad unless allowed |
 | Memory used by Nomad on one idle machine | 94 MB |
 
 `nomad volume create` took 5 to 8 seconds for a snapshot that takes milliseconds. That is fine for a
@@ -236,7 +238,7 @@ Both ends ran in the same VM, so this says nothing about crossing real networks 
 | Tree branch | 8 ms | 5 ms | 34 ms | 240 ms |
 | Copy of a live database | Needs backup mode | Snapshot | Snapshot | Snapshot (not tested under load) |
 | Database speed, before / with a branch | 1,123 / 911 | 707 / 727 | 914 / 963 | 1,061 / 756 |
-| Full disk | Fine with the three rules, one untested | Recovers alone | Recovers alone | Free space is wrong |
+| Full disk | Fine with the three rules, one untested | Writable once space is freed | Writable once space is freed | Free space is wrong |
 | Branching slows down over time | Database: yes, pieces. Trees: no | No | Not measured | Not measured |
 | Part of the kernel | Yes | Yes | No. Version 2.4.5 (3 Dec 2026) supports up to 7.3; 7.4 came out on 20 Dec | Yes |
 | Filesystems to look after | 2 | 1 | 1 | 1 per branch |
@@ -257,8 +259,8 @@ and full filesystems and several branches at once, before we commit.
 - `pg_amcheck` looked at one database and skips kinds of index that it does not know.
 - "Longest commit" was read 0.3 s after the branch. A commit that was still waiting then is not counted, so
   a wait can be longer than the table says.
-- The scripts did not stop if a client died. The commit counts in the raw files show that they were
-  working, but the test does not demand it.
+- The scripts did not stop if a client died. The commit counts in the raw files belong to the counting client.
+  **That the four `pgbench` clients wrote all the time was not recorded.**
 - For images, a failed filesystem check was reported but did not lower the "good" count. None failed. The
   script now counts it.
 - The plain copy failing shows that the check can catch mixed-up files. There is no such proof for missing

@@ -1,6 +1,8 @@
 # StellarOS plan
 
-Status: proposal, 26 Dec 2026. Research and plan only; no product code exists.
+Status: proposal, 26 Dec 2026. Research and plan only; no product code exists. Reviewed twice by a model from
+another family. Both rounds ended in "reject"; their findings are worked in, and the last fixes were not
+reviewed again.
 Read with the [t3os study](t3os-study.md) and the [storage spike](storage-spike.md). Words in **bold**
 at first use are in the [glossary](#glossary).
 
@@ -69,8 +71,9 @@ pushed, stashes and ignored files, because it is the same folder, not a rescue m
 what the branch changed. `stelos restore <branch>` brings it back for 14 days. If moving it fails, the
 branch stays where it is and the owner is told.
 
-When space is short, only branches that were merged, or that a person threw away, leave the trash early.
-Unfinished work never does; new branches are refused instead.
+**Nothing leaves the trash early on its own,** not even a merged branch: it can still hold an unpushed commit,
+a stash or changed data. When space is short, new branches are refused and a person is shown what could be
+deleted. Only that person's yes deletes it before the 14 days are over.
 
 ### One file declares a project
 
@@ -117,8 +120,11 @@ resource, or access to another project's, needs the owner's approval in Stellarc
 proposed docs or board changes stays with its run.
 
 **A merge can touch several things, and no undo covers them all.** Each step (push, migration, each docs
-page, each card) records its own result and can be repeated without doing it twice. If step three fails, the
-owner sees "two done, one failed", not a pretended rollback.
+page, each card) records its own result. If step three fails, the owner sees "two done, one failed", not a
+pretended rollback. If the machine dies between doing a step and recording it, the result is **unknown**.
+`stelosd` then looks at the target (is the commit there, does the project's migration table list it, has the
+page moved on?) and asks a person if that does not settle it. It never repeats an unknown step by itself,
+because running a migration twice can destroy data.
 
 Three points that are easy to get wrong:
 
@@ -139,7 +145,7 @@ schedule refreshes it; "use data from right now" is a refresh first.
 flowchart LR
   L[(Live database)] -->|1: pg_basebackup| Q[Quarantine<br/>no network, own user, our settings]
   Q -->|2: verify, start, switch off outgoing features| M[3: Mask, if defined]
-  M -->|4: masked: export into a new, empty database| C[5: Check]
+  M -->|4: masked: export into a new, empty server| C[5: Check]
   C -->|6: stop, make read-only| S[(Seed)]
   S -->|reflink, per run| B1[(Branch)] & B2[(Branch)]
 ```
@@ -152,8 +158,10 @@ flowchart LR
    production mounted, and with our configuration. `postgresql.auto.conf` is emptied, because it would
    override ours.
 3. **Mask** with the project's command, in quarantine.
-4. **Masked data goes into a new database** through export and import. Changing a row leaves the old value
-   in Postgres's files and logs, and an agent can read files.
+4. **Masked data goes into a new server folder**, made with `initdb`, with new roles, through export and
+   import. Only that folder becomes the seed. A new database inside the copied server is not enough: the
+   folder would still hold every original database, the old values of changed rows, and the logs. The same
+   applies if the source server also holds databases of other projects.
 5. **Check** for corruption. A new seed replaces the old one only after it passed.
 
 What this buys: the slow and risky work happens once per refresh, and a branch of a stopped folder is
@@ -197,7 +205,8 @@ flowchart TB
 
 This follows Stellarc's charter: the plane declares, the machine carries out and reports back, and its
 reports are claims (D14, D17). If Stellarc is unreachable, runs in progress continue locally; new
-branches, merges and pushes wait (D15).
+branches and merges wait (D15). Pushes stop when the run's push credential runs out, see
+[below](#how-stellarc-drives-it).
 
 **Agent environments are not Nomad jobs.** Losing the scheduler must not stop the agent that has to
 repair it. They are plain systemd units made by the resource manager.
@@ -238,10 +247,15 @@ sequenceDiagram
 - **`ensure` is safe to repeat.** The key is Stellarc's own: org, task, attempt, node. A retry after a crash
   returns the same workspace. A **new attempt** gets a new one.
 - **An old attempt cannot act for a new one.** Stellarc gives a task to another attempt when a lease runs
-  out, but the old agent may still be running. So: its push credential is short-lived and withdrawn; `merge`
-  asks Stellarc whether this attempt is still the current one; and on the same machine the old environment
-  is stopped before the new one starts. Reports made while offline wait in a journal, which the daemon does
-  not have yet (ADR 0015 lists it as not built).
+  out, but the old agent may still be running. So `merge` asks Stellarc whether this attempt is still the
+  current one, and on the same machine the old environment is stopped before the new one starts.
+- **One gap we accept: a late push.** The agent talks to the Git forge directly, so an old attempt that is cut
+  off from Stellarc can still push until its credential ends, at most one hour. Each attempt works on a Git
+  branch of its own, but the credential itself covers the repo's other unprotected branches too. So the forge
+  must protect every branch that matters and drop approvals when new commits arrive. Closing the gap fully
+  would mean sending every push through Stellarc.
+- **Reports made while offline** wait in a journal, which the daemon does not have yet (ADR 0015 lists it as
+  not built).
 - **Local interface:** a Unix socket and the `stelos` command, with eight verbs: `ensure`, `list`,
   `renew`, `keep`, `merge`, `discard`, `restore`, `status`. No network port.
 - **From outside,** the same verbs are Stellarc tools, checked by Stellarc. StellarOS registers as an app
@@ -300,7 +314,8 @@ full disk.
 
 A full disk is the most likely serious failure, so it is a feature with an owner, not an alert.
 
-1. Below 20% free: no new branches; idle ones past their grace period go first.
+1. Below 20% free: no new branches. The owner sees what could be deleted, largest first. Moving something to
+   the trash frees nothing by itself.
 2. Below 10%: runs with the largest growth are paused and their owners told.
 3. **Live databases and the system have volumes of their own.** Branches cannot take their space, whatever
    goes wrong with limits. SSH, logs and the resource manager survive too.
@@ -496,7 +511,7 @@ flowchart LR
 | 6 | Model and tool calls | Credential for this run only; every call checked and logged |
 | 7 | Provider keys | Added at the gateway. The agent never sees them |
 | 8 | Internet | Open for ordinary runs, but never the host, LAN, mesh or other environments. **Listed addresses only** when the workspace has sensitive data |
-| 9 | Push | Short-lived, one repo, cannot push to protected branches |
+| 9 | Push | Valid for one hour at most, one repo, cannot push to protected branches. Can outlive the run's lease by that hour |
 | 10 | Service request | Fixed templates only, each with its own network and only its own volumes |
 | 11 | Who did what for whom | Append-only, sent off the machine, including refusals. If it cannot be written, merges and secrets stop |
 
@@ -550,7 +565,8 @@ Each phase is useful alone and ends with checks that ran for real.
 
 ### 1. Branch a project (the smallest useful slice)
 
-`stelosd` and `stelos` in Rust, on an ordinary Linux machine with one XFS volume. Two kinds: **repo** and
+`stelosd` and `stelos` in Rust, on an ordinary Linux machine with one XFS volume **for the work**. The live
+database and the system are on other storage, or the database is on another machine. Two kinds: **repo** and
 **Postgres**. Used by hand, or by agents you trust as much as yourself: **there is no wall between agents
 yet, and no Stellarc.** No NixOS, Nomad, installer or screens.
 
@@ -558,6 +574,9 @@ Done when:
 - [ ] A workspace with a 60,000-file repo and a 1 GB Postgres, from a seed, is ready in under 3 seconds.
 - [ ] 100 seed refreshes in a row under write load all pass the check. The same check **fails** for a plain
       copy, for a missing log file and for a damaged index, which proves that it works.
+- [ ] A made-up customer name that exists only in the live database is found nowhere in a masked seed, not
+      even by searching its raw files.
+- [ ] A crash between a migration and its record ends as "unknown", not as a second run.
 - [ ] Power is cut 50 times during create, merge, discard and trash: no lost base, no lost work, and
       everything left over is listed.
 - [ ] Unpushed commits, stashes and ignored files come back from the trash.
@@ -573,7 +592,8 @@ Agent environments, on the same ordinary Linux machine, and the three changes in
 here on two agents can share a machine.
 
 Done when: two Stellarc runs work on one project at once, and with root inside, neither can read the other,
-the host, `stelosd` or the LAN; an attempt that lost its lease can neither push nor merge; a run survives
+the host, `stelosd` or the LAN; an attempt that lost its lease cannot merge, and with Stellarc unreachable but the
+forge reachable its last push credential stops within the hour; a run survives
 Stellarc being away and reports afterwards.
 
 ### 3. The machine
@@ -629,7 +649,7 @@ You can overrule any of these.
 2. One service (`stelosd`) in Rust. SQLite for its journal.
 3. Databases on XFS, trees in btrfs. Provisional until the phase 1 comparison with ZFS.
 4. Live databases on their own volume, copied in full into seeds, never reflinked.
-5. Nothing is deleted directly; everything waits 14 days in the trash.
+5. Nothing is deleted directly; everything waits 14 days in the trash, unless a person deletes it sooner.
 6. Repo branches are whole clones, not worktrees.
 7. Database changes merge as migrations, never as rows.
 8. Agent environments are systemd units, not Nomad jobs.
@@ -640,7 +660,7 @@ You can overrule any of these.
 
 | Risk | What we know | What settles it |
 |---|---|---|
-| Speed on real disks | Measured in a VM whose disk was memory slowed to SSD-like limits. Compare the stacks with each other, not with your PC | Run the same script on the first real machine, in phase 1 |
+| Speed on real disks | Measured in a VM whose disk was memory slowed to SSD-like limits. Compare the stacks with each other, not with your PC | Compare on a real SSD in phase 1, in a throwaway VM that is given a spare disk of its own. **Never run the script on a machine in use:** it kills databases and wipes its disk |
 | Large databases | Not tested. Each refresh is a full copy, with load on the live database | Measure with a real one in phase 1. If too slow: a reflinked refresh, with its own safety tests |
 | Kernel changes | Mounting copies with the same ID relies on a btrfs feature from kernel 6.7. Tested on 7.0 | Daily branches do not use it. Kernel is pinned; the test runs before each kernel update |
 | btrfs warnings | Kernel 7.0 logged "unable to release extent buffer" at unmount, on plain images too. Checks found no damage | Report upstream, watch in phase 1 |
@@ -657,7 +677,7 @@ You can overrule any of these.
 | Everything on btrfs, no XFS | Simplest, and snapshots were always right. But databases are slower, and turning off copy-on-write for them also turns off checksums |
 | ZFS | **The closest call.** Right in every test, one filesystem instead of two, and as fast as XFS once data is shared (963 against 911 transactions per second, within the noise). XFS is faster only for unshared databases (1,123 against 914). How ZFS ages was not measured. We start with XFS + btrfs because you asked for it and it is part of the kernel, not because the numbers settle it. ZFS is a separate module that must be matched to each new kernel, and its licence needs a look before shipping it in a sold product. Phase 1 compares them again on a real disk |
 | LVM thin volumes | About 0.25 s per branch, but every branch is a separate filesystem with its own free space, and nothing is shared between projects |
-| A btrfs image per branch | 75 times slower than a snapshot inside one, and unsafe when the disk is full |
+| A btrfs image per branch | About 75 times slower than a snapshot inside one, and unsafe when the disk is full |
 | Git worktrees | Shared `.git` between agents |
 | Kubernetes | Far more to run than one machine needs |
 | Nomad for agent environments | The agent that repairs Nomad would depend on Nomad |
