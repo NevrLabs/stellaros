@@ -22,6 +22,7 @@ cat >user-data <<EOF
 hostname: spike
 ssh_authorized_keys: ["$pub"]
 package_update: false
+write_files: [{path: /etc/stellaros-spike-disposable, content: "yes"}]
 EOF
 echo 'instance-id: spike1' >meta-data
 genisoimage -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data

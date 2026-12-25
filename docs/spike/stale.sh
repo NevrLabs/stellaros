@@ -1,6 +1,6 @@
 #!/bin/bash
 # 1. Does the kernel refuse "device add" on a branch with a temporary id?  2. Does a stale record of a reused loop device block a later mount?
-cd /root; python3 - <<'E'
+cd /root; python3 - <<'E' || exit 1
 import sys; sys.path.insert(0,"/root")
 import spike; spike.setup("xfs+btrfs"); spike.sh("sync")
 E

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Is the "unable to release extent buffer" warning caused by the shared UUID? Three cases, 5 rounds each.
-cd /root; python3 - <<'E'
+cd /root; python3 - <<'E' || exit 1
 import sys; sys.argv=["x"]; sys.path.insert(0,"/root")
 import spike; spike.setup("xfs+btrfs"); spike.sh("umount /b/0; losetup -D")
 E

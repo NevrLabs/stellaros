@@ -4,6 +4,14 @@ usage: spike.py uuid|tree|extents|full|reclaim|hot|perf [args]
 Prints one JSON object per result line, prefixed with 'R '."""
 import fcntl, json, os, random, re, shutil, statistics, subprocess, sys, threading, time
 
+def guard():
+    """Refuse to go on anywhere but in the VM that up.sh made. Runs at import, so every script that uses this file is covered."""
+    ok = (os.uname().nodename == "spike" and os.path.exists("/etc/stellaros-spike-disposable")
+          and os.path.exists("/sys/block/vdb/size") and open("/sys/block/vdb/size").read().strip() == str(7 * 2**30 // 512))
+    if not ok: sys.exit("refused: not the disposable spike VM")
+
+
+guard()
 RESERVE = False  # reserve the image's space up front and never give it back
 DEV, M, PGB = "/dev/vdb", "/s", "/usr/lib/postgresql/18/bin"
 
@@ -337,7 +345,7 @@ def t_hot(rounds=12, hostile=0):
             if "image" in name or stack == "xfs+ext4":
                 L = sh(f"findmnt -no SOURCE /b/{n}"); sh(f"umount /b/{n}")
                 fs = sh(f"btrfs check --readonly {L}" if "btrfs" in stack else f"e2fsck -fn {L}", check=False)
-                if fs.returncode: whys.append("fsck: " + (fs.stdout + fs.stderr)[-200:])
+                if fs.returncode: good -= v["ok"]; whys.append("fsck: " + (fs.stdout + fs.stderr)[-200:])
                 sh(f"losetup -d {L}; rm /s/img/{n}.img")
             else: drop(stack, n)
             time.sleep(0.5)
@@ -436,6 +444,5 @@ def t_reclaim():
 
 
 if __name__ == "__main__":
-    assert os.path.exists("/etc/hostname") and open("/etc/hostname").read().strip() == "spike", "only inside the disposable VM"
     globals()["t_" + sys.argv[1]](*map(int, sys.argv[2:]))
     teardown()

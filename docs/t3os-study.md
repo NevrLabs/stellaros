@@ -13,7 +13,7 @@ over SSH. It removes the things that stop an agent at night: password prompts, s
 screen. It deliberately has no sandbox: **the PC is the sandbox**, and every agent on it is root.
 
 It is a very good installer and a very good list of lessons. It is not a resource manager. It has no
-idea what a repo, a database or a branch is, and it has no undo.
+idea what a repo, a database or a branch is, and it cannot undo a bad change.
 
 ## How it installs
 
@@ -98,7 +98,7 @@ tailnet (`t3os-space:248-260`, `docs/security.md`).
 | Agent rights | Passwordless sudo for the one user (`stick/late.sh:15-18`) | Any agent can read every other agent's files and logins. `docs/security.md` says so plainly |
 | Secrets | Logins are plain files in the home folder | Follows from the above |
 | Disk | Not encrypted, so it can restart alone | A thief can read everything |
-| Network | Refuses new connections from the internet; trusts **all private addresses** (`firewall.nft:16-23`) | An agent's dev server is open to the whole office or dorm |
+| Network | Refuses new connections from the internet, except SSH and Tailscale's own port (`firewall.nft:13-14`); trusts **all private addresses** (`firewall.nft:16-23`) | An agent's dev server is open to the whole office or dorm |
 | SSH | Keys only | Good. All PCs from one stick share a host key, which the docs admit |
 | Forwarded container ports | Covered by the same rules (`firewall.nft:27-33`) | Good; most setups miss this |
 | Data sent out | One install ping without an ID, can be turned off; reports only after a yes | Clear and honest |
@@ -114,7 +114,7 @@ tailnet (`t3os-space:248-260`, `docs/security.md`).
 
 ## What it leaves out
 
-1. Undo of any kind.
+1. Undo, beyond the saved copies of files that an update changed.
 2. Any wall between agents.
 3. A job manager. Agents start servers with `nohup`, which "stop too early or never stop"
    (`docs/why.md`).

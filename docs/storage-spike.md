@@ -7,15 +7,15 @@ Measured on 26 Dec 2026 to decide how StellarOS stores and branches things. Scri
 
 | Question from the brief | Answer |
 |---|---|
-| Reflink the btrfs image, snapshot inside it, or both? | **Snapshot inside** for repos, files and environments. **Neither** for databases: they sit directly on XFS. Reflinking a whole image is only for moving a project |
+| Reflink the btrfs image, snapshot inside it, or both? | **Snapshot inside** for repos, files and environments. **Neither** for databases: they sit directly on XFS, and a stopped copy is reflinked file by file. Reflinking a whole image is only for moving a project |
 | Can an image and its copy, with the same btrfs ID, be mounted together? | **Yes** on kernel 7.0. 13 at once worked. Limits [below](#same-id-twice) |
 | What makes a branch of a busy image right? | An inner snapshot, or a reflink of the whole image (it copies one file in one step). Both 24 of 24. No freeze needed. **Copying a database folder file by file is not safe** |
-| Postgres under load? | Branches: right with backup mode or a real snapshot. Speed: directly on XFS is fastest. Inside the btrfs image it does less than half the work per second and writes 3.6 times as much |
+| Postgres under load? | Branches: right with backup mode or a real snapshot. Speed: directly on XFS was fastest until the data was shared with a branch; then ZFS was level or slightly ahead. Inside the btrfs image Postgres did less than half the work per second and wrote 3.6 times as much |
 | Fragmentation? | Real. On XFS, copying a file in 164,000 pieces takes 9 s and blocks its writers for all of it. A btrfs snapshot takes 0.05 s however broken the file is |
 | Space accounting? | btrfs simple quotas count what a branch adds. XFS quotas count shared data in full |
-| What does "disk full" do? | Plain XFS, btrfs and ZFS recover alone. **A normal image goes read-only**, and so does a reserved image that was ever reflinked |
+| What does "disk full" do? | Plain XFS, btrfs and ZFS stay mounted and are writable once space is freed. Postgres was restarted by the test. **A normal image goes read-only**, and so does a reserved image that was ever reflinked |
 | How does space come back? | By itself within a minute, or at once with `fstrim`. A reserved image keeps its space on purpose |
-| Which one? | **XFS, with databases directly on it and one reserved btrfs image for trees.** ZFS is a close second |
+| Which one? | **XFS, with databases directly on it and one reserved btrfs image for trees**, provisionally. The numbers do not rule out ZFS |
 
 ## How it was measured
 
@@ -29,7 +29,7 @@ Measured on 26 Dec 2026 to decide how StellarOS stores and branches things. Scri
 - "Commit" times come from a client that writes 1, 2, 3… and remembers the last number Postgres confirmed.
 - A database branch is **good** only if it starts, has every confirmed commit from before the branch, its
   account totals agree, and Postgres's own checker (`pg_amcheck`, with every index compared to its table)
-  finds nothing.
+  finds nothing. What this check cannot see is [below](#what-the-tests-do-not-prove).
 
 Names used below: *nested* = btrfs in a file on XFS. *ext4 image* = the same with ext4.
 
@@ -75,6 +75,10 @@ Postgres recovers from that as from a power cut. A folder copy catches each file
 only [backup mode](https://www.postgresql.org/docs/18/continuous-archiving.html) tells Postgres how to
 repair that. Twelve good runs do not prove a method correct; here they agree with the documented rules.
 
+**The backup-mode copy here is a test script, not a design to build on.** It hides copy errors, does not
+guarantee that every needed log file is still there, and ignores tablespaces. The plan uses Postgres's own
+[`pg_basebackup`](https://www.postgresql.org/docs/18/app-pgbasebackup.html), which handles these.
+
 **Postgres 18 can also clone a database inside one server** (`file_copy_method = clone`): 605 MB in 0.14 s
 with no extra space, against 2.9 s and 578 MB the normal way. But nobody may be connected to the source,
 and the copy lives in the same server, so it is a trick for test data, not a wall between agents.
@@ -84,23 +88,27 @@ and the copy lives in the same server, so it is a trick for test data, not a wal
 `pgbench`, 900 MB database, four clients, 30 seconds, three rounds in random order. Middle value. Each
 flush costs 1 ms. "After" means while one branch exists, so changed data must go to a new place.
 
-| | Transactions/s before | after | KB written per transaction before | after | Flushes per transaction |
-|---|---:|---:|---:|---:|---:|
-| **XFS** | **1,123** | **911** | 30 | 29 | 0.6 |
-| ZFS (8 KB records, no compression) | 914 | 963 | 38 | 36 | 0.6 |
-| ext4 image on XFS | 955 | 746 | 29 | 42 | 1.7 |
-| btrfs, no copy-on-write (`chattr +C`) | 907 | 801 | 65 | 89 | 1.1 |
-| btrfs | 707 | 727 | 114 | 119 | 1.1 |
-| nested, no copy-on-write | 559 | 512 | 66 | 91 | 3.1 |
-| **nested** | **472** | **483** | 109 | 117 | 3.1 |
-| nested, plus a reflink of the whole image | | 406 | | 130 | 3.3 |
-| LVM thin (second session; XFS in it: 1,106, then 931) | 1,061 | 756 | 31 | 78 | 0.6 |
+| | Transactions/s before (lowest to highest) | after | KB written per transaction before | after | Flushes per transaction before | after |
+|---|---:|---:|---:|---:|---:|---:|
+| **XFS** | **1,123** (1,115 to 1,140) | **911** (867 to 958) | 30 | 29 | 0.6 | 1.5 |
+| ZFS (8 KB records, no compression) | 914 (836 to 929) | 963 (765 to 987) | 38 | 36 | 0.6 | 0.6 |
+| ext4 image on XFS | 955 (942 to 980) | 746 (616 to 797) | 29 | 42 | 1.7 | 1.7 |
+| btrfs, no copy-on-write (`chattr +C`) | 907 (876 to 962) | 801 (800 to 811) | 65 | 90 | 1.1 | 1.1 |
+| btrfs | 707 (675 to 738) | 727 (693 to 782) | 114 | 119 | 1.1 | 1.1 |
+| nested, no copy-on-write | 559 (517 to 567) | 512 (501 to 526) | 66 | 91 | 3.1 | 3.1 |
+| **nested** | **472** (463 to 519) | **483** (476 to 484) | 109 | 117 | 3.1 | 3.1 |
+| nested, plus a reflink of the whole image | | 406 (380 to 417) | | 130 | | 3.3 |
+| LVM thin (second session; XFS in it: 1,106, then 931) | 1,061 (1,056 to 1,107) | 756 (754 to 765) | 31 | 78 | 0.6 | 0.9 |
 
 - **Nesting costs twice:** btrfs writes its own trees with each commit, and each of its flushes becomes
   several. A database there runs at 42% of plain XFS.
 - Turning copy-on-write off inside btrfs saves writes but little time when nested. It also turns off
   btrfs's checksums, and each snapshot turns copying back on for the next write.
-- **ZFS is the only one that did not get slower with a branch present**, and then matched XFS.
+- **XFS slowed by about a fifth once a branch shared its data**, and flushed more than twice as often.
+  ZFS, btrfs and nested btrfs did not slow down. With a branch present, ZFS and XFS overlap.
+- So the XFS lead holds only for a database whose files are **not** shared. The plan keeps live databases
+  that way.
+- The nested rows used a growing image, not the reserved one that is recommended.
 
 ## Pieces
 
@@ -121,7 +129,8 @@ On XFS the time grows with the number of pieces, about 0.05 ms each in three sep
 whole copy**. Postgres splits its tables into files of at most 1 GB, which limits the wait per file. For
 the image row the "file" is the whole image, so everything in it waits.
 
-This is why agents branch a stopped [seed](plan.md#database-seeds) and not the live database.
+This is why the live database is never reflinked. It is copied in full into a stopped
+[seed](plan.md#database-seeds), and only the seed is reflinked.
 
 ## Same ID twice
 
@@ -145,22 +154,31 @@ A reflinked image has the same btrfs ID as its original.
 
 ## Disk full
 
-A database writes while another file fills the outermost layer. Then the space is freed.
+A database writes while another file fills the outermost layer. Then the test kills Postgres, frees the
+space, and starts Postgres again. So it shows what a restart finds, not whether Postgres recovers alone.
 
 | | While full | After space is freed | Data |
 |---|---|---|---|
-| XFS | Answers questions, refuses writes | Continues alone | Good |
-| btrfs | Postgres stops | Writable alone, restart Postgres | Good |
-| ZFS | Postgres stops | Writable alone, restart Postgres | Good |
-| LVM thin | Volume says 5.5 GB free, pool is full. Postgres stops | Writable alone | Good |
+| XFS | Postgres answers questions, refuses writes | Writable, Postgres starts | Good |
+| btrfs | Postgres stops | Writable, Postgres starts | Good |
+| ZFS | Postgres stops | Writable, Postgres starts | Good |
+| LVM thin | Volume says 5.5 GB free, pool is full. Postgres stops | Writable, Postgres starts | Good |
 | **nested, normal image** | **btrfs says 4.2 GB free, then turns read-only** | **Stays read-only until remounted** | Good |
 | **nested, space reserved** | **Not affected** | Nothing to do | Good |
 | nested, reserved, then reflinked once | Read-only again, like a normal image | Stays read-only until remounted | Good |
 | ext4 image | Says 4.3 GB free, write errors, Postgres stops | Writable | Good |
 
 No confirmed commit was lost in any case. The danger is an image that promises space it does not have.
-Two rules follow: **reserve the image's space** (`fallocate`, and mount with `nodiscard` so that btrfs
-does not give it back), and **never reflink that image**, because sharing cancels the reservation.
+Three rules follow:
+
+1. **Reserve the image's space** with `fallocate`, and format with `mkfs.btrfs -K` so that formatting does
+   not give it back.
+2. **Block discard on the loop device itself** (`discard_max_bytes` set to 0). The mount option `nodiscard`
+   alone is not enough: `fstrim`, which Ubuntu runs weekly, ignores it and would punch the space out again.
+3. **Never reflink that image**, because sharing cancels the reservation.
+
+**Rule 2 was found in review and is not tested.** Nor is a reboot. Phase 1 has to show that the
+reservation survives both.
 
 ## Getting space back
 
@@ -204,28 +222,47 @@ Release 0.40.4, forwarding to SSH:
 
 | Test | Result |
 |---|---|
-| Same key, two starts | Same address |
+| Same key, two starts | The first 40 characters of both addresses match, which is the machine's identity. The rest can change with the network |
 | No key given | Makes a new one each time and prints it to the log ([source](https://github.com/n0-computer/dumbpipe/blob/main/src/main.rs)) |
 | A caller nobody approved, with a new key and the address | **Gets through to SSH's greeting** |
 | Choosing a relay | No option for it |
+
+Both ends ran in the same VM, so this says nothing about crossing real networks or relays.
 
 ## Comparison
 
 | | XFS + reserved btrfs image | btrfs only | ZFS | LVM thin |
 |---|---|---|---|---|
 | Tree branch | 8 ms | 5 ms | 34 ms | 240 ms |
-| Database branch | Needs backup mode | Snapshot | Snapshot | Snapshot (not tested under load) |
+| Copy of a live database | Needs backup mode | Snapshot | Snapshot | Snapshot (not tested under load) |
 | Database speed, before / with a branch | 1,123 / 911 | 707 / 727 | 914 / 963 | 1,061 / 756 |
-| Full disk | Fine with the two rules | Recovers alone | Recovers alone | Free space is wrong |
+| Full disk | Fine with the three rules, one untested | Recovers alone | Recovers alone | Free space is wrong |
 | Branching slows down over time | Database: yes, pieces. Trees: no | No | Not measured | Not measured |
 | Part of the kernel | Yes | Yes | No. Version 2.4.5 (3 Dec 2026) supports up to 7.3; 7.4 came out on 20 Dec | Yes |
 | Filesystems to look after | 2 | 1 | 1 | 1 per branch |
 
 **Recommendation: XFS plus one reserved btrfs image**, as you proposed, with databases outside the image.
-It gives the fastest databases and nearly free tree branches, from parts that ship with every kernel.
+It gives nearly free tree branches and the fastest unshared databases, from parts that ship with every
+kernel. On a machine we install ourselves, btrfs can also be a volume next to XFS, which avoids the image and
+its rules ([decision 4](plan.md#decisions)). **This is a preference that the data allows, not a win that the data proves.**
 
-**The honest counter-argument is ZFS.** It passed everything with fewer rules to remember. What speaks
-against it is that it is not in the kernel. The plan sets a test for phase 1 that would make us switch.
+**ZFS passed everything with fewer rules to remember**, and is level on speed once data is shared. What
+speaks against it is that it is not in the kernel. Phase 1 repeats the comparison on a real disk, with old
+and full filesystems and several branches at once, before we commit.
+
+## What the tests do not prove
+
+- Only the counting client's commits are checked one by one. For the four `pgbench` clients, equal totals
+  would not show a whole transaction that is missing.
+- `pg_amcheck` looked at one database and skips kinds of index that it does not know.
+- "Longest commit" was read 0.3 s after the branch. A commit that was still waiting then is not counted, so
+  a wait can be longer than the table says.
+- The scripts did not stop if a client died. The commit counts in the raw files show that they were
+  working, but the test does not demand it.
+- For images, a failed filesystem check was reported but did not lower the "good" count. None failed. The
+  script now counts it.
+- The plain copy failing shows that the check can catch mixed-up files. There is no such proof for missing
+  log files or a single bad index.
 
 ## Not measured
 
@@ -252,4 +289,5 @@ spike/vm.sh 'cd /root; bash prep.sh; setsid nohup bash all.sh &'    # about 90 m
 spike/down.sh                    # on the Proxmox host: removes everything
 ```
 
-`spike.py` wipes `/dev/vdb` and refuses to run unless the machine is called `spike`.
+`spike.py` wipes `/dev/vdb`. It refuses to load unless the machine is called `spike`, has the marker file
+that `up.sh` creates, and has a `/dev/vdb` of exactly 7 GB. This check was made stricter after the runs.
