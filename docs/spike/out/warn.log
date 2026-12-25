@@ -1,0 +1,7 @@
+plain: 50 warnings in 5 unmounts
+clone: 40 warnings in 5 unmounts
+ERROR: device scan failed on '/s/img/1.img': Block device required
+own-uuid: 0 warnings in 5 unmounts
+temp: 1 0
+Performing full device TRIM /dev/loop2 (400.00MiB) ...
+btree space waste bytes: 184423

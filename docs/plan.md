@@ -1,0 +1,587 @@
+# StellarOS plan
+
+Status: proposal, 26 Dec 2026. Research and plan only; no product code exists.
+Read with the [t3os study](t3os-study.md) and the [storage spike](storage-spike.md). Words in **bold**
+at first use are in the [glossary](#glossary).
+
+## The recommendation in short
+
+1. **Build a resource manager first, an operating system second.** The part nobody else has is "give
+   this agent its own copy of the project, database included, in about a second, and throw it away
+   safely". That is one small Rust service. It runs on any Linux machine and is useful before an
+   installer exists.
+2. **Use both filesystems, each for what it measured best at.** Databases and machine disks sit directly
+   on XFS. Repos, files and agent environments sit in one btrfs image on that XFS. Databases do **not**
+   go inside the btrfs image: they ran at 42% of the speed there.
+3. **Four owners, no overlap.** Nix owns the machine, the resource manager owns data and branches, Nomad
+   owns running services, Stellarc owns intent and permission.
+4. **Agents are root in their own environment and nobody on the host.**
+5. **The way in does not depend on the thing it repairs.** An iroh pipe to SSH is always on. NetBird or
+   Tailscale is a choice on top.
+
+Three decisions are yours: [the base system, agent rights, and Nomad's licence](#decisions).
+
+## What StellarOS is
+
+A Linux machine for agents, where the things agents work on are **managed resources**: the machine knows
+each repo, database, doc set and service, who owns it, which copies exist and when they may go.
+
+It is **not** a control plane (that is Stellarc), an agent (Claude Code, Codex, Hermes, arclet), a
+virtual-machine platform (Castellan), or a cloud service for strangers. Version 1 is one machine that
+belongs to one org, which matches Stellarc's rule that a daemon belongs to exactly one org
+([ADR 0015 §7](https://github.com/NevrLabs/stellarc/blob/fabf9954/docs/adrs/0015-apps-clients-and-arclet.md)).
+
+The same ADR lists copy-on-write workspaces as "not decided for other harnesses". StellarOS fills that
+gap for every harness, without changing Stellarc's decisions.
+
+## The model
+
+Three nouns.
+
+- **Resource**: a named thing with a kind, an owner and a definition. The owner is a person, team or org,
+  never an agent.
+- **Branch**: a cheap private copy of one resource, made from one moment of it.
+- **Workspace**: the branches one **run** works in, made together. "Repo + database + docs for task 42."
+  This is what an agent gets, and what a person keeps or throws away.
+
+```mermaid
+stateDiagram-v2
+  [*] --> creating: request saved in the journal first
+  creating --> ready: copy made and checked
+  creating --> deleted: failed, cleaned up
+  ready --> ready: run renews its lease
+  ready --> merging: owner or policy says merge
+  merging --> ready: conflict, shown to the run
+  merging --> merged
+  ready --> idle: run ended or lease ran out
+  idle --> ready: resumed
+  idle --> kept: a person says keep
+  idle --> deleted: grace period over, unsaved work saved first
+  merged --> deleted
+```
+
+**The clean-up rule** comes from t3os: a thing lives as long as the run that asked for it. We add a lease
+and a grace period (24 hours to start), so a dropped connection or a restart never deletes work.
+Before a repo branch is deleted, uncommitted files are saved as a commit under `refs/stellaros/<branch>`
+in the base repo. Files that Git ignores are not saved.
+
+### One file declares a project
+
+```toml
+# stellaros.toml, in the repo
+[repo.app]
+url = "git@github.com:example/app"
+
+[database.main]
+engine = "postgres"
+version = 18
+migrate = "bun run db:migrate"     # also how changes are merged
+
+[files.fixtures]
+[docs.handbook]
+space = "strata:handbook"
+
+[service.web]
+run = "bun run start"
+port = 3000
+uses = ["database.main", "files.fixtures"]
+```
+
+The file asks; it does not grant. A repo can name only resources its project already has. A new
+resource, or access to another project's, needs the owner's approval in Stellarc.
+
+### Each kind
+
+| Kind | Where it lives | Branch | Merge | Discard |
+|---|---|---|---|---|
+| **repo** | btrfs subvolume: an ordinary clone with dependencies installed | Snapshot, 8 ms for 60,000 files | Push and pull request. The forge's rules decide | Delete the subvolume |
+| **database** (Postgres) | XFS folder, one server per resource | Reflink of a **seed**: a recent, checked, stopped copy. See [below](#database-seeds) | **Never merges rows.** The migration files travel in the repo and run on the real database | Stop the server, delete the folder |
+| **files** (also SQLite) | btrfs subvolume | Snapshot | Copy back, only for files unchanged on the base. Else a conflict | Delete |
+| **environment** (an agent's Ubuntu) | btrfs subvolume, from a base built once | Snapshot | None. Lasting changes go into the definition | Delete |
+| **docs** (Strata) | Strata | Page files in the workspace, each with the revision it started from | Save each page against that revision. Strata already answers 409 with a diff if the page moved on | Drop the files |
+| **board** (Kaneo) | Kaneo | A list of proposed card changes with each card's version | Apply through Kaneo's API. A card that changed is a conflict | Drop the list |
+| **machine disk** | Raw file on XFS | Reflink. Castellan boots it | None | Delete |
+| **service** | Nomad job | Same job with branch data and a private address: a preview | Deploy the merged commit | Stop the job |
+| **secret** | Stellarc's secret store | **Never branched.** A branch gets its own short-lived credentials | None | They expire |
+
+Three points that are easy to get wrong:
+
+- **A repo branch is a whole clone, not a `git worktree`.** Worktrees share one `.git`, so one agent could
+  plant a hook or setting that runs in another agent's tree. With snapshots, separate clones cost almost
+  no space. This replaces step 4 of Stellarc ADR 0011 ("a git worktree per task") on StellarOS machines.
+- **Docs and boards are other apps' data.** Copying their storage would create a second truth. StellarOS
+  holds proposals and lets the app decide. Progress notes ("started", "blocked") go to the live board.
+- **A database branch is real data.** It has the same sensitivity as its source, and an app connected to
+  it can still send real email. See [branches must not act on the world](#branches-must-not-act-on-the-world).
+
+### Database seeds
+
+Agents do not branch the live database. They branch its **seed**: a copy the resource manager makes in
+backup mode, masks, starts once, checks for corruption, and stops. A person or a schedule refreshes it;
+"use data from right now" is a refresh first.
+
+- The slow and risky steps (consistency, masking, checking) happen once per refresh, not per agent.
+- A branch of a stopped folder needs no recovery, so it is quick and always the same.
+- The live database is copied rarely. That matters: each copy makes later writes to the original break
+  its files into more pieces, and copying a file in many pieces blocks its writers for seconds
+  ([measured](storage-spike.md#pieces)).
+
+A new seed replaces the old one only after it passed. Branches already made keep the old one alive.
+
+## Who owns what
+
+```mermaid
+flowchart TB
+  S[Stellarc<br/>who may do what, which run, which project]
+  subgraph M[One StellarOS machine]
+    D[Stellarc daemon<br/>claims runs, drives the harness]
+    R[Resource manager stelosd<br/>resources, branches, leases, disk budget]
+    E[Agent environments<br/>Ubuntu, one per run]
+    N[Nomad<br/>services and previews]
+    X[(XFS: databases, disks)]
+    B[(btrfs image: repos, files, environments)]
+    H[NixOS: kernel, network, SSH, all of the above]
+  end
+  S -->|run + project| D
+  D -->|workspace for this run| R
+  D -->|starts the harness in| E
+  R --> X
+  R --> B
+  R -->|creates| E
+  R -->|jobs from fixed templates| N
+  N -->|asks for volumes| R
+  H -.->|installs and configures| D & R & N
+```
+
+| Owner | Is the only writer of | Must keep working without |
+|---|---|---|
+| **Nix** | System packages, services, firewall, users | everything else |
+| **Resource manager** | Resources, branches, leases, snapshots | Nomad, Stellarc |
+| **Nomad** | Which services run, their restarts and health | Stellarc |
+| **Stellarc** | Identity, permission, runs, the record of who did what | any single machine |
+
+This follows Stellarc's charter: the plane declares, the machine carries out and reports back, and its
+reports are claims (D14, D17). If Stellarc is unreachable, runs in progress continue and new branches
+wait (D15).
+
+**Agent environments are not Nomad jobs.** Losing the scheduler must not stop the agent that has to
+repair it. They are plain systemd units made by the resource manager.
+
+## How Stellarc drives it
+
+```mermaid
+sequenceDiagram
+  participant P as Person or workflow
+  participant S as Stellarc
+  participant D as Stellarc daemon
+  participant R as stelosd
+  participant A as Agent
+  P->>S: start task 42 on project app
+  D->>S: claim work
+  S-->>D: run, project, allowed resources
+  D->>R: ensure workspace(run 42, app)
+  R->>R: journal, branch, check, start database
+  R-->>D: path, environment, addresses
+  D->>A: start harness inside the environment
+  loop while running
+    D->>R: renew lease
+  end
+  A->>A: push, open pull request
+  D->>S: finish: pushes, branches, usage (claims)
+  P->>S: merge, keep or discard
+  S->>D: decision
+  D->>R: merge, keep or discard
+```
+
+- **The first integration is one line of behaviour.** Today the daemon makes an empty folder per task
+  ([main.ts:124](https://github.com/NevrLabs/stellarc/blob/fabf9954/apps/stellarc-node/src/main.ts#L124)).
+  On a StellarOS machine it asks `stelos workspace ensure --run <id> --project <name> --json` and uses
+  that path. Its push tracking already looks for ordinary clones there, so it keeps working.
+- **`ensure` is safe to repeat.** The run ID is the key. A retry after a crash returns the same workspace.
+- **Local interface:** a Unix socket and the `stelos` command, with seven verbs: `ensure`, `list`,
+  `renew`, `keep`, `merge`, `discard`, `status`. No network port.
+- **From outside,** the same verbs are Stellarc tools, checked by Stellarc. StellarOS registers as an app
+  whose manifest asks for `workspace:create`, `workspace:read`, `workspace:merge` and
+  `workspace:discard`. `workspace:merge` is off by default for agents.
+- **T3 Code** can be installed as an option. Then it works the same way: the thread is the run.
+
+## Storage
+
+```mermaid
+flowchart TB
+  subgraph disk[Encrypted disk]
+    OS[System volume<br/>NixOS, stelosd state, logs, remote access]
+    subgraph XFS[Data volume: XFS with reflink]
+      DB[db/ID: Postgres folders]
+      VM[vm/ID.raw: machine disks]
+      IMG[trees.btrfs: one image, space reserved, never copied]
+    end
+    subgraph BT[Inside trees.btrfs]
+      RP[repos and their branches]
+      FL[files]
+      EN[environments]
+      CA[shared package caches]
+    end
+  end
+  IMG --- BT
+```
+
+What the [spike](storage-spike.md) showed, and the rule it gives:
+
+| Measured | Rule |
+|---|---|
+| Copying a 60,000-file tree by XFS reflink takes 5.5 s and 36 MB; a btrfs snapshot takes 8 ms and 0.5 MB | Trees go in btrfs |
+| Postgres did 1,123 transactions per second on XFS and 472 in btrfs on XFS, and wrote 3.6 times as much per transaction there | Databases go directly on XFS |
+| A plain reflink copy of a busy Postgres folder was **bad 6 times in 12** when checkpoints ran, and good 12 times in 12 when they did not. Backup mode + reflink was right every time, as were all true snapshots | Copies of a live database always use backup mode, and must start and pass a check before they become a seed. An easy test would have missed this |
+| A full XFS turns a normal, growing btrfs image **read-only**, while btrfs still reports 4.2 GB free. An image with its space reserved kept working | Reserve the image's space, and never give it back |
+| Reflinking an image makes its reserved space shared again | Never copy `trees.btrfs`. Branch inside it |
+| An original and its copy, with the same btrfs ID, mount together on kernel 7.0; 13 at once worked | Useful for moving a whole project, not needed for daily branches |
+| Copying a file in 164,000 pieces took 9 s, and writers waited all of it | Watch the piece count of machine disks. Copy them stopped or accept the pause |
+
+**So does the nesting earn its place?** Yes, for one reason: the btrfs part can grow and shrink next to
+the databases without repartitioning, and it costs repos nothing they notice. It must not be used as "a
+btrfs image per branch". That is slower (0.6 s against 8 ms) and is what breaks on a full disk.
+
+**Hard links do not cross subvolumes** (measured), so package managers must clone instead of link
+(`pnpm`: `package-import-method=clone`; `uv`: `link-mode=clone`). Reflinks across subvolumes do work.
+
+### Disk budget
+
+A full disk is the most likely serious failure, so it is a feature with an owner, not an alert.
+
+1. Below 20% free: no new branches; idle ones past their grace period go first.
+2. Below 10%: runs with the largest growth are paused and their owners told.
+3. Base resources are never deleted or paused by the budget.
+4. Each branch has a growth limit. btrfs simple quotas count only what a branch adds, which is what we
+   want. XFS quotas count shared data in full, so a database branch's limit is its size at birth plus an
+   allowance.
+5. The system volume is separate, so SSH, logs and the resource manager survive a full data volume.
+
+Thresholds are settings; these are starting values.
+
+### Crashes
+
+`stelosd` writes the intention to its journal (SQLite, system volume) before touching the disk, and
+finishes or undoes it at the next start. At start it compares the journal with what is really on disk.
+**Anything it does not recognise is reported, never deleted.**
+
+### Branches are not backups
+
+They share the same disk. Backups go off the machine with Castellan's `castellan-store` (encrypted,
+deduplicated, S3), from a branch, so the backup is consistent and the source keeps working. Postgres
+backups are taken the same way. A resource counts as backed up only after a **test restore** has started
+it on a scratch branch, and the date of that test is shown next to it.
+
+## Nix
+
+**Recommended: NixOS as the host, Ubuntu 26.04 inside agent environments.**
+
+- The machine is one definition with pinned versions. Two machines installed months apart are the same,
+  and the previous system is one menu entry away. This answers three gaps in t3os at once: unpinned
+  installers, updates by file comparison, no undo.
+- Agents expect Ubuntu: `apt install`, downloaded binaries, Playwright. Those often fail on NixOS itself.
+  Inside the environment they simply work.
+- **Projects may use Nix too.** `/nix/store` is shared read-only with every environment, and a project's
+  `flake.nix` is used if there is one. Nobody has to learn Nix to use StellarOS.
+- **Updates undo themselves.** After an update the machine has 10 minutes to prove that SSH through the
+  iroh pipe works and `stelosd` is healthy. If not, it starts the previous system.
+- **What this does not undo:** data. Going back to an older Postgres or `stelosd` needs data in the old
+  format, so an update that changes a format takes a branch and a tested backup first.
+
+**The alternative** is Ubuntu as the host with [System Manager](https://system-manager.net/) for our part.
+It is familiar and supported since version 1.0, but it only controls `/etc` and services, not the kernel
+or Ubuntu's packages, so rollback is partial.
+
+## Nomad
+
+Nomad runs what must outlive a run: services, previews, scheduled jobs. That is t3os's second unsolved
+problem ("agents start servers with `nohup`").
+
+- **Deploy = the merged commit, built by Nix or as a container image, run as a Nomad job** with the
+  project's real resources. **Preview = the same job with a workspace's branches.**
+- **A volume plugin connects the two.** When Nomad needs a volume, it runs our plugin, which asks
+  `stelosd`. A working prototype is in the [spike](storage-spike.md#nomad-volume-plugin).
+- **Agents never get a Nomad token.** Being able to submit any job is being root on the host. They ask
+  `stelosd`, which fills in one of a few fixed templates. The raw command driver is off and Nomad listens
+  only on the machine itself.
+- One machine runs one Nomad agent as both server and client. HashiCorp advises against that for serious
+  production, because a job that escapes reaches the scheduler too. Several machines need three servers.
+- **Version:** nixpkgs still has Nomad 1.11, whose support ended on 31 Oct 2026. We pin 2.x from
+  HashiCorp's own release, by hash.
+- **Licence:** Nomad is under the Business Source License, now from IBM. Internal use and free products are
+  fine. Putting it in a **paid** product that overlaps with IBM's paid Nomad is not. This is your
+  [decision 3](#decisions). To keep the door open, project files say `[service.web]` and never contain
+  Nomad's own format.
+
+## Connectivity
+
+```mermaid
+flowchart LR
+  you[You or Stellarc] -->|1. mesh, if chosen| mesh[NetBird or Tailscale] --> ssh[SSH, keys only]
+  you -->|2. always on| iroh[iroh pipe<br/>direct, or through a relay] --> ssh
+  you -->|3. same network| lan[LAN] --> ssh
+  you -->|4. last resort| con[Keyboard and screen] --> login[Recovery login]
+```
+
+| | Mesh: NetBird, Tailscale or none | iroh pipe |
+|---|---|---|
+| Purpose | Daily use: every port, names, access rules | The way in when the mesh is broken |
+| Chosen at install | Exactly one or none. Both use addresses in 100.64.0.0/10 and can swallow each other's traffic | Always on |
+| Who gets in | The mesh's rules, then the service's own login | SSH key |
+
+**What "ensured" can honestly mean:** if the machine runs and can reach the internet, you can get in, even
+if the mesh, Nomad, Stellarc and every container are broken. No software helps a machine that is off or
+has no internet.
+
+To earn that:
+
+1. The pipe is its own systemd service on the system volume and forwards **only** to SSH.
+2. Its identity key is made once on the machine and stored encrypted. Without that, dumbpipe makes a new
+   address at every start and prints the key into the log.
+3. **Dumbpipe lets anybody connect who has the address, and has no list of allowed callers**
+   ([tested](storage-spike.md#dumbpipe)). SSH keys are the lock; the pipe is only the road.
+4. By default it uses iroh's public relays, which come with no uptime promise. The stock program cannot
+   be given another one. So stock dumbpipe is right for the first version, and later a small program of
+   our own on the same iroh library adds a caller list and our relay. Stellarc ADR 0004 already plans
+   exactly that tunnel; we build it once, for both.
+5. A check every few minutes connects from outside, not just from the machine itself, and tells you when
+   the spare road is broken **before** you need it.
+
+The firewall trusts the mesh and the machine. The local network gets SSH only, unlike t3os, which trusts
+every private address.
+
+## Isolation and security
+
+**Recommended: an agent is root inside its environment and has no rights on the host.** `sudo`, `apt`,
+containers and browsers work without prompts, which is the good half of t3os. It cannot see other
+agents' files, the host, Nomad or `stelosd`'s data.
+
+| Level | Made with | Use for | Stops |
+|---|---|---|---|
+| **Standard** | systemd-nspawn: own users, files, processes and network | Your own agents on your own code | Accidents, nosy or confused agents, one agent reading another's logins |
+| **Strong** | Firecracker machine through Castellan, disk from an XFS reflink | Unknown code, other people's agents | Also a kernel bug used to escape |
+
+Standard shares the host's kernel. **It is a wall against mistakes, not a promise against an attacker**,
+which is also Castellan's position ([ADR 0007](https://github.com/NevrLabs/castellan/blob/24794f4/docs/adr/0007-isolate-substrate.md)).
+Until Strong exists, StellarOS must not run strangers' code.
+
+### Data flow and controls
+
+```mermaid
+flowchart LR
+  subgraph T0[Outside]
+    U[Person]
+    W[Web, packages, model APIs]
+    F[Git forge]
+  end
+  subgraph T1[Stellarc]
+    AU[Auth]
+    GW[Tool and Model gateways]
+    SS[Secret store]
+  end
+  subgraph T2[Host, trusted]
+    DA[Daemon]
+    SM[stelosd]
+    NO[Nomad]
+    AL[Audit log]
+  end
+  subgraph T3[Environment, not trusted]
+    AG[Agent and its tools]
+    BD[(Branch data)]
+  end
+  U -->|1| AU
+  AU -->|2| DA
+  DA -->|3| SM
+  SM -->|4| BD
+  DA -->|5| AG
+  AG -->|6| GW
+  SS -->|7| GW
+  AG -->|8| W
+  AG -->|9| F
+  SM -->|10| NO
+  SM & DA -->|11| AL
+```
+
+| # | What crosses | Control |
+|---|---|---|
+| 1 | Sign-in | Stellarc Auth |
+| 2 | Run, project, allowed resources | Machine's own token. Limited to this machine and org, can be revoked. No answer means no |
+| 3 | "Workspace for run 42" | Unix socket. The kernel tells `stelosd` who is calling; only the daemon and admins may |
+| 4 | Real data copied | Allowed for this run and this data class. Branch keeps the source's class |
+| 5 | Harness start | Fixed environment variables; never the machine's token |
+| 6 | Model and tool calls | Credential for this run only; every call checked and logged |
+| 7 | Provider keys | Added at the gateway. The agent never sees them |
+| 8 | Internet | Open for ordinary runs. **Listed addresses only** when the workspace has sensitive data |
+| 9 | Push | Short-lived, one repo, cannot push to protected branches |
+| 10 | Service request | Fixed templates only |
+| 11 | Who did what for whom | Append-only, sent off the machine, including refusals. If it cannot be written, merges and secrets stop |
+
+Controls 6 and 7 are Stellarc work that is not finished: the daemon does not yet hand out a gateway
+credential (ADR 0015's own table says so). Until it does, provider keys are visible inside the
+environment. We say so on screen instead of claiming otherwise.
+
+Two rules for our own code:
+
+- **Host software never runs a program an agent could have changed.** That includes `git` in an agent's
+  folder, because its settings and hooks can start programs. Such commands run inside the environment.
+- **Names from agents are never used as paths.** Folders are named by IDs we generate.
+
+### Branches must not act on the world
+
+A copied database remembers real customers, webhooks and scheduled jobs. Before a branch is ready:
+
+- Postgres starts with log shipping, replication, subscriptions and scheduled-job extensions off, on a
+  private socket, with new passwords. Otherwise the copy could write into the original's backup archive or
+  consume its messages.
+- Previews get test credentials, never production's.
+- A database may define a `mask` command, for example to replace emails. It runs when the seed is made. For
+  the `sensitive` class it is required. If it fails, the old seed stays.
+
+### Disk encryption
+
+LUKS, unlocked by the PC's TPM chip, plus a recovery key you keep. The machine still restarts alone at
+3 a.m. This protects a stolen disk, not a stolen running PC.
+
+### Join map
+
+How one action can be followed through every system:
+
+| From | Key | To |
+|---|---|---|
+| Stellarc run | `run_id` | Workspace, lease, audit lines, harness session |
+| Workspace | `branch_id` | Subvolume or folder name, Nomad volume, environment's unit name |
+| Branch | `resource_id` + source snapshot | The moment of the original it came from |
+| Pull request | commit → push record → `run_id` | The agent and the person it worked for |
+| Nomad job | `branch_id`, or `deploy_id` + commit | Workspace, or what is live |
+| Every line | `actor`, `on_behalf_of`, `org` | Stellarc principal. No line without an actor |
+
+## Phases
+
+Each phase is useful alone and ends with checks that ran for real.
+
+### 1. Branch a project (the smallest useful slice)
+
+`stelosd` and `stelos` in Rust, on an ordinary Linux machine with one XFS volume. Two kinds: **repo** and
+**Postgres**. Plus the one change in the Stellarc daemon. No NixOS, Nomad, installer or screens.
+
+Done when:
+- [ ] A workspace with a 60,000-file repo and a busy 1 GB Postgres is ready in under 3 seconds.
+- [ ] 100 seed refreshes in a row under write load and constant checkpoints all pass the corruption check,
+      and the same test **fails** with a plain copy, which proves that the test works.
+- [ ] After those 100 refreshes, one more refresh still delays the live database's commits by less than
+      one second. **If not, we switch to ZFS**, see [Rejected](#rejected).
+- [ ] Power is cut 50 times during create, merge and discard: no lost base, no leftovers.
+- [ ] The disk is filled: base resources stay writable, new branches are refused with a clear message.
+- [ ] Two Stellarc runs work on one project at once without seeing each other.
+
+### 2. The machine
+
+NixOS definition, agent environments, iroh pipe, NetBird or Tailscale, private screens (from t3os), disk
+encryption, updates that undo themselves, backups with a test restore. Installed by hand from the NixOS
+installer.
+
+Done when: an update that breaks the network undoes itself; an agent with root in its environment cannot
+read a second one; a wiped machine is restored from backup on other hardware.
+
+### 3. Services
+
+Nomad, previews, deploys, scheduled jobs. Done when: a pull request has a preview with its own database;
+a bad deploy goes back; a template cannot be used to get root on the host.
+
+### 4. The installer
+
+USB stick and a playbook for agents, with t3os's disk rules. A mockup of the install and status screens
+comes first, for your approval. Done when: an agent takes a blank PC to a working run after one "go", and
+a PC with data on its disk is refused.
+
+### 5. Wider
+
+Docs and board proposals, Strong isolation through Castellan, our iroh program with a caller list and our
+own relay, several machines. In the order you need them.
+
+**Left out on purpose:** a web dashboard (Stellarc is the UI), branching MySQL or Redis, live movement
+between machines, merging database rows, our own scheduler, a plugin system for new kinds. Add one when a
+real project needs it.
+
+## Decisions
+
+### Yours
+
+These were asked on 26 Dec 2026 and are not answered yet. The plan uses the recommended answer.
+
+| # | Question | Recommended, used in this plan | If you choose otherwise |
+|---|---|---|---|
+| 1 | What is it built on? | **NixOS host, agents work in Ubuntu environments** | Ubuntu host with Nix for our layer: familiar, but only partial rollback. Changes phases 2 and 4, not 1 |
+| 2 | How much may an agent control? | **Full root inside its own environment, nothing on the host** | Root on the whole machine, like t3os: simpler, but branches and leases become a convention any agent can break |
+| 3 | Will StellarOS be sold? | **Not assumed. Nomad stays replaceable; ask IBM in writing before selling** | Free or internal only: nothing more to do. Definitely sold: use another scheduler from the start |
+
+None of them blocks phase 1.
+
+### Taken in this plan
+
+You can overrule any of these.
+
+1. The resource manager comes before the operating system.
+2. One service (`stelosd`) in Rust. SQLite for its journal.
+3. Databases on XFS, trees in one reserved btrfs image.
+4. Repo branches are whole clones, not worktrees.
+5. Database changes merge as migrations, never as rows.
+6. Agent environments are systemd units, not Nomad jobs.
+7. One org per machine.
+8. Stock dumbpipe first, our own iroh program later.
+
+## Risks and what is not proven
+
+| Risk | What we know | What settles it |
+|---|---|---|
+| Speed on real disks | Measured in a VM whose disk was memory slowed to SSD-like limits. Compare the stacks with each other, not with your PC | Run the same script on the first real machine, in phase 1 |
+| Large databases | Backup mode was tested on a small one. A long copy could outlive the log files it needs | Hold the log with a replication slot. Postgres refuses to start such a branch if a piece is missing, so it fails loudly |
+| Kernel changes | Mounting copies with the same ID relies on a btrfs feature from kernel 6.7. Tested on 7.0 | Daily branches do not use it. Kernel is pinned; the test runs before each kernel update |
+| btrfs warnings | Kernel 7.0 logged "unable to release extent buffer" at unmount, on plain images too. Checks found no damage | Report upstream, watch in phase 1 |
+| Ubuntu in nspawn on NixOS | Not tried: Docker inside, browser sandboxes, GPU | First task of phase 2. If Docker inside fails, use Podman or go to Strong earlier |
+| Nomad running Nix-built services | Volume plugin tested, this was not | First task of phase 3 |
+| Nomad's licence | We read it; we are not lawyers | Written answer from IBM before anything is sold |
+| Too much at once | Nix + Nomad + two filesystems + two networks is a lot to run | Phase 1 uses one filesystem pair and nothing else. Each later part can be left out |
+
+## Rejected
+
+| Option | Why not |
+|---|---|
+| Fork t3os | Its value is the installer and lessons, which we take. Its core idea (every agent is root) is the opposite of ours |
+| Everything on btrfs, no XFS | Simplest, and snapshots were always right. But databases are slower, and turning off copy-on-write for them also turns off checksums |
+| ZFS | **The closest call.** Right in every test, one filesystem instead of two, no copies that slow down over time. We keep XFS + btrfs because you asked for it, it is part of the kernel, and databases start out faster on XFS (1,123 against 914 transactions per second, about equal once a branch exists). ZFS is a separate module that must be matched to each new kernel, and its licence needs a look before shipping it in a sold product. If phase 1 fails its storage checks, this is where we go; `stelosd` hides the filesystem, so nothing above it changes |
+| LVM thin volumes | About 0.25 s per branch, but every branch is a separate filesystem with its own free space, and nothing is shared between projects |
+| A btrfs image per branch | 75 times slower than a snapshot inside one, and unsafe when the disk is full |
+| Git worktrees | Shared `.git` between agents |
+| Kubernetes | Far more to run than one machine needs |
+| Nomad for agent environments | The agent that repairs Nomad would depend on Nomad |
+| Copying Kaneo's or Strata's database to branch it | Two truths, and no way to merge |
+
+## Glossary
+
+| Word | Meaning here |
+|---|---|
+| **Backup mode** | Postgres's official way to copy a running database folder safely |
+| **Branch** | A private, cheap copy of one resource, from one moment |
+| **btrfs** | A Linux filesystem that can snapshot a folder tree instantly |
+| **Claim** | What a machine reports to Stellarc. Believed only within that machine's limits |
+| **Checkpoint** | The moment Postgres writes its changed data to its main files |
+| **Copy-on-write (CoW)** | A copy shares its data with the original until one of them changes it |
+| **Daemon** | Stellarc's program on each machine that fetches and runs work |
+| **Environment** | An agent's own Ubuntu, separate from the host and from other agents |
+| **Harness** | The agent program: Claude Code, Codex, Hermes, arclet |
+| **iroh / dumbpipe** | A library that connects two machines by key instead of address, and a small program that uses it |
+| **Lease** | "I am still using this", renewed every few seconds. No renewal means idle, not deleted |
+| **Managed resource** | A thing the machine knows by name, kind and owner, and looks after |
+| **Mesh** | A private network between your machines: NetBird or Tailscale |
+| **Nested btrfs** | A btrfs filesystem in one file on XFS |
+| **Preview** | A service started with a workspace's branches |
+| **Reflink** | A copy-on-write copy of one file |
+| **Relay** | A server that passes encrypted traffic when two machines cannot connect directly |
+| **Reserved image** | An image file whose whole space is set aside in advance |
+| **Run** | One attempt of an agent at one task |
+| **`stelosd` / `stelos`** | The resource manager's service and its command. Working names |
+| **Seed** | A stopped, masked, checked copy of a database that agents' branches are made from |
+| **Subvolume** | A folder tree that btrfs can snapshot on its own |
+| **Workspace** | All branches of one run |
+| **XFS** | The Linux filesystem under everything here. Fast for databases, can reflink |

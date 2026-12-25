@@ -1,0 +1,6 @@
+device add on a temp-id branch: rc=1 ERROR: error adding device '/dev/loop2': Invalid argument
+device add on the original:     rc=0 
+loop now: /dev/loop2 (was /dev/loop2)
+mount on the reused loop device, stale record present: rc=0
+forget rc=0
+after btrfs device scan --forget: rc=0

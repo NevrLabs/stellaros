@@ -1,0 +1,18 @@
+R {"t": "extents", "stack": "xfs", "round": 0, "pieces": 2, "clone_s": 0.005, "worst_write_before_s": 0.0035, "worst_write_during_s": 0.0035}
+R {"t": "extents", "stack": "xfs", "round": 1, "pieces": 47455, "clone_s": 2.28, "worst_write_before_s": 0.012, "worst_write_during_s": 2.3114}
+R {"t": "extents", "stack": "xfs", "round": 2, "pieces": 92774, "clone_s": 6.066, "worst_write_before_s": 0.0038, "worst_write_during_s": 6.0716}
+R {"t": "extents", "stack": "xfs", "round": 3, "pieces": 131450, "clone_s": 7.824, "worst_write_before_s": 0.0063, "worst_write_during_s": 7.822}
+R {"t": "extents", "stack": "xfs", "round": 4, "pieces": 164052, "clone_s": 8.692, "worst_write_before_s": 0.0074, "worst_write_during_s": 8.6906}
+R {"t": "extents", "stack": "xfs", "seq_read_mb_s": 177}
+R {"t": "extents", "stack": "btrfs", "round": 0, "pieces": 4, "clone_s": 0.01, "worst_write_before_s": 0.0037, "worst_write_during_s": 0.0046}
+R {"t": "extents", "stack": "btrfs", "round": 1, "pieces": 51049, "clone_s": 0.049, "worst_write_before_s": 0.0112, "worst_write_during_s": 0.0335}
+R {"t": "extents", "stack": "btrfs", "round": 2, "pieces": 97152, "clone_s": 0.06, "worst_write_before_s": 0.0145, "worst_write_during_s": 0.0444}
+R {"t": "extents", "stack": "btrfs", "round": 3, "pieces": 139791, "clone_s": 0.064, "worst_write_before_s": 0.0186, "worst_write_during_s": 0.0462}
+R {"t": "extents", "stack": "btrfs", "round": 4, "pieces": 178894, "clone_s": 0.048, "worst_write_before_s": 0.0656, "worst_write_during_s": 0.071}
+R {"t": "extents", "stack": "btrfs", "seq_read_mb_s": 161}
+R {"t": "extents", "stack": "xfs+btrfs", "round": 0, "pieces": 56, "clone_s": 0.136, "worst_write_before_s": 0.0052, "worst_write_during_s": 0.1319}
+R {"t": "extents", "stack": "xfs+btrfs", "round": 1, "pieces": 6613, "clone_s": 0.474, "worst_write_before_s": 0.0045, "worst_write_during_s": 0.4763}
+R {"t": "extents", "stack": "xfs+btrfs", "round": 2, "pieces": 13811, "clone_s": 0.774, "worst_write_before_s": 0.0084, "worst_write_during_s": 0.7824}
+R {"t": "extents", "stack": "xfs+btrfs", "round": 3, "pieces": 22058, "clone_s": 1.124, "worst_write_before_s": 0.0078, "worst_write_during_s": 1.1427}
+R {"t": "extents", "stack": "xfs+btrfs", "round": 4, "pieces": 28287, "clone_s": 1.243, "worst_write_before_s": 0.0107, "worst_write_during_s": 1.2598}
+R {"t": "extents", "stack": "xfs+btrfs", "seq_read_mb_s": 168}
