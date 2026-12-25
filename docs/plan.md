@@ -137,10 +137,10 @@ schedule refreshes it; "use data from right now" is a refresh first.
 
 ```mermaid
 flowchart LR
-  L[(Live database)] -->|1. pg_basebackup| Q[Quarantine<br/>no network, own user, our settings]
-  Q -->|2. verify, start, switch off outgoing features| M[3. Mask, if defined]
-  M -->|4. masked: export into a new, empty database| C[5. Check]
-  C -->|6. stop, make read-only| S[(Seed)]
+  L[(Live database)] -->|1: pg_basebackup| Q[Quarantine<br/>no network, own user, our settings]
+  Q -->|2: verify, start, switch off outgoing features| M[3: Mask, if defined]
+  M -->|4: masked: export into a new, empty database| C[5: Check]
+  C -->|6: stop, make read-only| S[(Seed)]
   S -->|reflink, per run| B1[(Branch)] & B2[(Branch)]
 ```
 
@@ -384,10 +384,10 @@ problem ("agents start servers with `nohup`").
 
 ```mermaid
 flowchart LR
-  you[You] -->|1. mesh, if chosen| mesh[NetBird or Tailscale] --> ssh[SSH, keys only]
-  you -->|2. always on| iroh[iroh pipe<br/>direct, or through a relay] --> ssh
-  you -->|3. same network| lan[LAN] --> ssh
-  you -->|4. last resort| con[Keyboard and screen] --> login[Recovery login]
+  you[You] -->|1: mesh, if chosen| mesh[NetBird or Tailscale] --> ssh[SSH, keys only]
+  you -->|2: always on| iroh[iroh pipe<br/>direct, or through a relay] --> ssh
+  you -->|3: same network| lan[LAN] --> ssh
+  you -->|4: last resort| con[Keyboard and screen] --> login[Recovery login]
 ```
 
 | | Mesh: NetBird, Tailscale or none | iroh pipe |
