@@ -94,7 +94,7 @@ flush costs 1 ms. "After" means while one branch exists, so changed data must go
 | nested, no copy-on-write | 559 | 512 | 66 | 91 | 3.1 |
 | **nested** | **472** | **483** | 109 | 117 | 3.1 |
 | nested, plus a reflink of the whole image | | 406 | | 130 | 3.3 |
-@@THIN_ROW@@
+| LVM thin (second session; XFS in it: 1,106, then 931) | 1,061 | 756 | 31 | 78 | 0.6 |
 
 - **Nesting costs twice:** btrfs writes its own trees with each commit, and each of its flushes becomes
   several. A database there runs at 42% of plain XFS.
@@ -185,7 +185,18 @@ with 200 MB and a branch that added 50 MB: simple quotas count 200 and 50.
 
 [`spike/stellar-volume`](spike/stellar-volume) is a 25-line prototype for Nomad 2.1.1's host volume plugins.
 
-@@NOMAD@@
+| Step | Result |
+|---|---|
+| Nomad finds the plugin | Yes |
+| Create a volume, run a job that writes to it | Works |
+| Create a second volume as a branch of the first, run a job that reads and changes it | Works. The first still says `from-main`, the branch says `changed` |
+| Ask for a branch of `../../etc` | Refused by the plugin's own check |
+| Delete the branch | The subvolume is gone |
+| Run a job as root | Refused by Nomad unless allowed |
+| Memory used by Nomad on one idle machine | 94 MB |
+
+`nomad volume create` took 5 to 8 seconds for a snapshot that takes milliseconds. That is fine for a
+service and one more reason not to route agent workspaces through Nomad.
 
 ## Dumbpipe
 
@@ -204,7 +215,7 @@ Release 0.40.4, forwarding to SSH:
 |---|---|---|---|---|
 | Tree branch | 8 ms | 5 ms | 34 ms | 240 ms |
 | Database branch | Needs backup mode | Snapshot | Snapshot | Snapshot (not tested under load) |
-| Database speed, before / with a branch | 1,123 / 911 | 707 / 727 | 914 / 963 | @@S_THIN@@ |
+| Database speed, before / with a branch | 1,123 / 911 | 707 / 727 | 914 / 963 | 1,061 / 756 |
 | Full disk | Fine with the two rules | Recovers alone | Recovers alone | Free space is wrong |
 | Branching slows down over time | Database: yes, pieces. Trees: no | No | Not measured | Not measured |
 | Part of the kernel | Yes | Yes | No. Version 2.4.5 (3 Dec 2026) supports up to 7.3; 7.4 came out on 20 Dec | Yes |

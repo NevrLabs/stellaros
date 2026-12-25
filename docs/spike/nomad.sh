@@ -88,7 +88,7 @@ E
 vol main; id=$(ls /b/0/vol | head -1)
 job j1 main "echo from-main > /data/f"
 vol branch "$id"; bid=$(ls /b/0/vol | grep -v "$id")
-job j2 branch "read x < /data/f; [ $x = from-main ] && echo changed > /data/f"
+job j2 branch 'read x < /data/f; case $x in from-main) echo changed > /data/f;; *) exit 1;; esac'
 echo "main holds: $(cat /b/0/vol/$id/f)   branch holds: $(cat /b/0/vol/$bid/f)"
 vol evil "../../etc"
 echo "no token, list volumes: $(env -u NOMAD_TOKEN nomad volume status -type host 2>&1 | tail -1 | cut -c1-120)"
