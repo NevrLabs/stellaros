@@ -7,6 +7,12 @@
 > it's made to be Stellarc native. allowing managed resources (repos, board, docs, database, etc)
 > with branching/CoW using XFS and nested btrfs.
 
+Added by the owner on 26 Dec 2026:
+
+> also, we want it to come with Nix and Nomad so it can manage deployments and other stuff.
+> for connectivity, it'll have option of netbird or tailscale. with iroh dumbpipe comes by
+> default too, so connection is ensured.
+
 Research and plan only. No installer, no product code yet.
 
 ## Deliverables, in `docs/`
