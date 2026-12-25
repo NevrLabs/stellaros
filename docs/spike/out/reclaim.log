@@ -1,0 +1,10 @@
+R {"t": "reclaim", "step": "1.5 GB written inside", "xfs_used_mb": 1503, "image_mb": 1509, "inner_used_mb": 1509}
+R {"t": "reclaim", "step": "branch made, 500 MB written in it", "xfs_used_mb": 2005, "image_mb": 2010, "inner_used_mb": 2010}
+R {"t": "reclaim", "step": "branch deleted, at once", "xfs_used_mb": 2005, "image_mb": 2011, "inner_used_mb": 1509}
+R {"t": "reclaim", "step": "10 s later, discard=async", "xfs_used_mb": 2005, "image_mb": 2011, "inner_used_mb": 1509}
+R {"t": "reclaim", "step": "50 s later, discard=async", "xfs_used_mb": 1505, "image_mb": 1511, "inner_used_mb": 1509}
+R {"t": "reclaim", "step": "after fstrim (0.0 s)", "xfs_used_mb": 1499, "image_mb": 1505, "inner_used_mb": 1509}
+R {"t": "reclaim", "step": "image branched, then the 1.5 GB deleted in the original", "xfs_used_mb": 1499, "image_mb": 2, "inner_used_mb": 6}
+R {"t": "reclaim", "step": "image branch deleted", "xfs_used_mb": -4, "image_mb": 2, "inner_used_mb": 6}
+R {"t": "quota", "fs": "xfs project quota", "three_reflinks_of_200mb": "#7             819200          0          0     00 [--------]", "really_used_mb": 368}
+R {"t": "quota", "fs": "btrfs simple quota", "report": "Qgroupid    Referenced    Exclusive   Path \n--------    ----------    ---------   ---- \n0/5            0.02MiB      0.02MiB   <toplevel>\n0/256          0.00MiB      0.00MiB   o\n0/257        200.02MiB    200.02MiB   q\n0/258         50.02MiB     50.02MiB   r"}

@@ -1,0 +1,14 @@
+
+
+==> View client details and metrics in the Web UI: http://127.0.0.1:4646/ui/clients/3b205c8e-3633-45e0-039f-8d3ddc1ceedc
+plugins.host_volume.stellar-volume.version = 0.0.1
+nomad memory: 94 MB
+create main: rc=0, 7869 ms: ==> Created host volume main with ID 6b4770cc-00a4-b772-3b14-ad9d96420ad4
+job j1: complete
+create branch: rc=0, 5673 ms: ==> Created host volume branch with ID 9198792b-7959-9582-ea4c-7625906c0274
+job j2: complete
+main holds: from-main   branch holds: changed
+create evil: rc=1, 81 ms: Error creating volume: Unexpected response code: 500 (HostVolume.Create error: error creating volume "c89aec36-8b24-b5de-8609-8202f2969ab9" with plugin "stellar-volume": 
+no token, list volumes: No dynamic host volumes
+delete branch: rc=0 Successfully deleted volume "9198792b-7959-9582-ea4c-7625906c0274"!; folders left: 1
+0

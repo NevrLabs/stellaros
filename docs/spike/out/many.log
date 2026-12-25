@@ -1,0 +1,39 @@
+fast: 12 mounted, 0 refused:
+   mounted and distinct ids: 13, temp: 1 0 12 1
+[  329.963115] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop1 (7:1) scanned by mount (6752)
+[  329.970333] BTRFS info (device loop1): enabling free space tree
+[  330.020152] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop2 (7:2) scanned by mount (6775)
+[  330.042893] BTRFS info (device loop2): enabling free space tree
+[  330.092879] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop3 (7:3) scanned by mount (6801)
+[  330.109871] BTRFS info (device loop3): enabling free space tree
+[  330.165641] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop4 (7:4) scanned by mount (6828)
+[  330.173524] BTRFS info (device loop4): enabling free space tree
+[  330.210399] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop5 (7:5) scanned by mount (6854)
+[  330.225796] BTRFS info (device loop5): enabling free space tree
+[  330.278728] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop6 (7:6) scanned by mount (6880)
+[  330.285330] BTRFS info (device loop6): enabling free space tree
+[  330.327177] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop7 (7:7) scanned by mount (6906)
+[  330.330584] BTRFS info (device loop7): enabling free space tree
+[  330.364732] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop8 (7:8) scanned by mount (6929)
+[  330.371600] BTRFS info (device loop8): enabling free space tree
+[  330.402796] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop9 (7:9) scanned by mount (6951)
+[  330.415109] BTRFS info (device loop9): enabling free space tree
+[  330.444331] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop10 (7:10) scanned by mount (6974)
+[  330.454597] BTRFS info (device loop10): enabling free space tree
+slow: 12 mounted, 0 refused:
+   mounted and distinct ids: 13, temp: 1 0 12 1
+[  330.984434] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop1 (7:1) scanned by mount (7205)
+[  330.992386] BTRFS info (device loop1): enabling free space tree
+[  332.062752] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop2 (7:2) scanned by mount (7233)
+[  332.067494] BTRFS info (device loop2): enabling free space tree
+[  333.476289] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop3 (7:3) scanned by mount (7261)
+[  333.482037] BTRFS info (device loop3): enabling free space tree
+[  334.563130] BTRFS: device fsid 5c0c3ab2-b836-453a-a6e4-96fcdd74c01e devid 1 transid 9 /dev/loop4 (7:4) scanned by mount (7289)
+[  334.571740] BTRFS info (device loop4): enabling free space tree
+own: 12 mounted, 0 refused:
+   mounted and distinct ids: 13, temp: 13 0
+udev rules that touch btrfs devices:
+/usr/lib/udev/rules.d/64-btrfs-zoned.rules
+/usr/lib/udev/rules.d/64-btrfs-dm.rules
+/usr/lib/udev/rules.d/50-udev-default.rules
+/usr/lib/udev/rules.d/64-btrfs.rules

@@ -1,0 +1,21 @@
+#!/bin/bash
+# Prototype Nomad dynamic host volume plugin. A volume is a btrfs subvolume, or a snapshot of one.
+# Parameters: from=<volume dir name to branch>. Not product code.
+set -euo pipefail
+root=/b/0/vol
+case "$DHV_OPERATION" in
+  fingerprint) echo '{"version":"0.0.1"}' ;;
+  create)
+    from=$(jq -r '.from // empty' <<<"${DHV_PARAMETERS:-null}" 2>/dev/null || true)
+    dst=$root/$DHV_VOLUME_ID
+    # Nomad may call create again for the same volume, so it must be safe to repeat.
+    if [ ! -d "$dst" ]; then
+      if [ -n "$from" ]; then
+        [[ $from =~ ^[0-9a-f-]{36}$ && -d $root/$from ]] || { echo "unknown source" >&2; exit 1; }
+        btrfs -q subvolume snapshot "$root/$from" "$dst" >&2
+      else btrfs -q subvolume create "$dst" >&2; chown nobody "$dst"; fi
+    fi
+    printf '{"path":"%s","bytes":%s}\n' "$dst" "${DHV_CAPACITY_MIN_BYTES:-0}" ;;
+  delete) dst=$root/$DHV_VOLUME_ID; [ ! -d "$dst" ] || btrfs -q subvolume delete "$dst" >&2 ;;
+  *) echo "unknown operation" >&2; exit 1 ;;
+esac

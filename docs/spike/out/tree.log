@@ -1,0 +1,8 @@
+R {"t": "tree", "stack": "xfs", "files": 60000, "tree_mb": 713, "branch_s": [5.426, 5.723, 5.387, 5.786, 5.898], "drop_s": [3.135, 2.834, 3.007, 3.069, 3.148], "mb_per_branch": 36.2, "files_in_branch": 60004}
+R {"t": "tree", "stack": "btrfs", "files": 60000, "tree_mb": 713, "branch_s": [0.005, 0.005, 0.005, 0.005, 0.005], "drop_s": [0.005, 0.004, 0.004, 0.004, 0.027], "mb_per_branch": 0.0, "files_in_branch": 60004}
+R {"t": "tree", "stack": "xfs+btrfs", "files": 60000, "tree_mb": 713, "branch_s": [0.008, 0.008, 0.007, 0.008, 0.008], "drop_s": [0.004, 0.004, 0.004, 0.004, 0.027], "mb_per_branch": 0.5, "files_in_branch": 60004}
+R {"t": "tree", "stack": "xfs+btrfs whole image", "branch_s": [0.618, 0.595, 0.61], "mb_per_branch": 1.1}
+R {"t": "cross", "hardlink_across_subvolumes": "ln: failed to create hard link '/b/0/o/big/pack0' => '/b/0/p/l': Invalid cross-device link", "reflink_across_subvolumes_rc": 0, "reflink_image_to_host": "cp: failed to clone '/s/r' from '/b/0/o/big/pack0': Invalid cross-device link", "reflink_image_to_image": "cp: failed to clone '/b/11/r' from '/b/0/o/big/pack0': Invalid cross-device link"}
+R {"t": "tree", "stack": "zfs", "files": 60000, "tree_mb": 1102, "branch_s": [0.036, 0.034, 0.037, 0.032, 0.034], "drop_s": [0.041, 0.036, 0.042, 0.051, 0.1], "mb_per_branch": 0.1, "files_in_branch": 60004}
+R {"t": "tree", "stack": "thin", "files": 60000, "tree_mb": 713, "branch_s": [0.268, 0.237, 0.235, 0.218, 0.241], "drop_s": [0.094, 0.085, 0.075, 0.07, 0.103], "mb_per_branch": 2.1, "files_in_branch": 60004}
+R {"t": "tree", "stack": "xfs+ext4", "files": 60000, "tree_mb": 767, "branch_s": [0.693, 0.66, 0.63, 0.688, 0.686], "drop_s": [0.031, 0.052, 0.04, 0.044, 0.077], "mb_per_branch": 40.5, "files_in_branch": 60004}
