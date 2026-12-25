@@ -247,8 +247,8 @@ Kept because they explain the raw files:
 
 ```sh
 spike/up.sh <public key file>    # on a Proxmox host with 14 GB of free memory: makes the VM
-spike/vm.sh -c spike/*.py spike/*.sh spike/stellar-volume    # from your machine: copies the scripts
-spike/vm.sh 'bash prep.sh; bash rest.sh; bash after.sh'
+spike/vm.sh -c spike/*.py spike/*.sh spike/stellar-volume   # from your machine: copies the scripts
+spike/vm.sh 'cd /root; bash prep.sh; setsid nohup bash all.sh &'    # about 90 minutes
 spike/down.sh                    # on the Proxmox host: removes everything
 ```
 
