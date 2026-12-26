@@ -263,6 +263,34 @@ The plan treats this as experimental until somebody has tried to break it. Bindi
 Not tested: browsers with their sandbox, graphics cards, speed of the network, and whether a determined attacker
 gets out. The agent program itself is not in these numbers.
 
+## Glass walls
+
+Can agents see each other's work live without being able to change it? Three ordinary environments and one sensitive
+one, all with root inside. Each has its own workspace writable, and the folder with all ordinary workspaces
+read-only. 20 checks, [raw output](spike/out/glass.log): 19 came out as wanted, one did not. (The log has one more
+line, which only counts the processes A sees: 11. It checks nothing.)
+
+| What agent A tried | Result |
+|---|---|
+| Read B's uncommitted file, then B's next change | Works, the new text is there at once |
+| See the workspace of an agent that started later | Works, nothing to set up |
+| Change, create, delete or `chmod` something in B's workspace | Refused |
+| Make the view writable, directly or in a new namespace | Refused |
+| Read B's `0600` file or `0700` folder | Refused |
+| Find B's login, which is in B's home folder | Not in the view |
+| Find the sensitive workspace | Not in the view |
+| Run `git status` in B's repo | Git refuses: "dubious ownership" |
+| Connect to a socket in B's workspace, mode `0755` | Refused |
+| **The same, mode `0666`** | **Works. This is a gap:** read-only does not cover sockets |
+
+**Seeing what B changed.** [`peer-diff.sh`](spike/peer-diff.sh) is a sketch of `stelos diff`. It runs as the viewer and
+uses B's files and history, but not B's Git settings. Its self-check builds a repo whose settings start a program in
+seven ways. Plain `git status` there springs a trap. The sketch springs none, shows the changed and the new file,
+skips a file without read rights, and leaves the repo as it was ([output](spike/out/peer-diff.log)). This ran on one
+machine under one user, not between two environments, and has no limits on time or size yet.
+
+Not tested: `who` and `logs`, which do not exist yet, blanking of logins, and pipes.
+
 ## Getting space back
 
 Normal image, `discard=async`:

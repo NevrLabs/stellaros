@@ -3,7 +3,8 @@
 agent.py place [rounds]  btrfs next to XFS, or inside it: ordinary agent file work
 agent.py trim            does a reserved image survive fstrim
 agent.py env [count]     what one Ubuntu environment (systemd-nspawn) costs
-agent.py docker          Docker inside an environment"""
+agent.py docker          Docker inside an environment
+agent.py glass           agents see each other's work but cannot change it"""
 import json, os, random, shlex, shutil, sqlite3, statistics, subprocess, sys, threading, time
 import spike as S
 from spike import R, sh, timed
@@ -163,6 +164,38 @@ def t_docker():
           postgres=q("docker run -d --name pg1 -e POSTGRES_PASSWORD=x postgres:18-alpine >/dev/null && for i in $(seq 40); do docker exec pg1 psql -U postgres -h 127.0.0.1 -Atc 'select 42' 2>/dev/null && break; sleep 1; done"),
           reach_host=q("echo 1 > /proc/sys/vm/drop_caches; echo b > /proc/sysrq-trigger; echo never > /sys/kernel/mm/transparent_hugepage/enabled; for d in proc/sys/vm/drop_caches proc/sysrq-trigger proc/sys/kernel/core_pattern sys/kernel/mm/transparent_hugepage/enabled; do echo 1 > /run/own/$d; done; mount -o remount,rw /run/own/sys; ls /root/secret /s; echo alive; cat /run/own/proc/sys/kernel/core_pattern"))
     stop_all()
+
+
+def t_glass():
+    """Glass walls: every agent reads every ordinary workspace live, and changes only its own."""
+    root, base = make_base()
+    ws, hidden = f"{root}/agents", f"{root}/sensitive"; os.makedirs(ws); os.makedirs(hidden)
+    def agent(name, where=ws):
+        sh(f"btrfs -q subvolume create {where}/{name}; btrfs -q subvolume snapshot {base} {root}/{name}")
+        start(root, name, f"--bind={where}/{name}:/work:idmap --bind-ro={ws}:/agents")
+    def t(what, name, cmd, want):  # want: text that must be in the output, or None if the command must fail
+        p = inside(name, cmd, check=False); out = (p.stdout + p.stderr).strip()
+        R(t="glass", ok=(p.returncode != 0 if want is None else p.returncode == 0 and want in out), check=what, rc=p.returncode, out=out[-220:])
+    agent("a"); agent("b")
+    inside("b", "cd /work; git init -q; echo draft-1 > auth.ts; echo pw > private; chmod 600 private; echo key > /root/login; mkdir -m 700 closed; echo x > closed/f")
+    t("a reads b's unsaved change", "a", "cat /agents/b/auth.ts", "draft-1")
+    inside("b", "echo draft-2 > /work/auth.ts"); t("a sees the next change at once", "a", "cat /agents/b/auth.ts", "draft-2")
+    agent("c"); inside("c", "echo hello > /work/new"); t("a sees an agent that started later", "a", "cat /agents/c/new", "hello")
+    t("a writes in its own workspace", "a", "echo mine > /work/x && cat /agents/a/x", "mine")
+    for what, cmd in {"change": "echo bad > /agents/b/auth.ts", "create": "touch /agents/b/new", "delete": "rm -f /agents/b/auth.ts", "chmod": "chmod 777 /agents/b/auth.ts",
+                      "change its own through the view": "echo bad > /agents/a/x", "make the view writable": "mount -o remount,rw,bind /agents",
+                      "make the view writable in a new namespace": "unshare -m bash -c 'mount -o remount,rw,bind /agents && touch /agents/b/new'",
+                      "read a 0600 file": "cat /agents/b/private", "read a 0700 folder": "ls /agents/b/closed", "find b's login": "ls /agents/b/login /agents/b/root/login"}.items():
+        t("must fail: a tries to " + what, "a", cmd, None)
+    t("b's file is untouched", "b", "cat /work/auth.ts", "draft-2")
+    agent("s", hidden); inside("s", "echo top > /work/f"); t("sensitive workspace works for its owner", "s", "cat /work/f", "top"); t("must fail: a finds the sensitive workspace", "a", "ls /agents | grep -x s", None)
+    t("git run by a in b's repo", "a", "git -C /agents/b status", None)
+    # a read-only mount does not stop sockets and pipes; file rights do
+    srv = "import socket,os; s=socket.socket(socket.AF_UNIX); s.bind('/work/%s'); os.chmod('/work/%s', 0o%s); s.listen(); c,_=s.accept(); c.send(b'reached')"
+    for n, mode in (("s755", "755"), ("s666", "666")):
+        inside("b", f"systemd-run -q python3 -c \"{srv % (n, n, mode)}\"; sleep 1")
+        t(f"must fail: a connects to b's socket, rights {mode}", "a", f"python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.connect('/agents/b/{n}'); print(s.recv(9))\"", None)
+    t("a's process list", "a", "ls /proc | grep -c '^[0-9]'", ""); stop_all()
 
 
 if __name__ == "__main__":

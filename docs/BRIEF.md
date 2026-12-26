@@ -13,6 +13,11 @@ Added by the owner on 26 Dec 2026:
 > for connectivity, it'll have option of netbird or tailscale. with iroh dumbpipe comes by
 > default too, so connection is ensured.
 
+> I dont want agent to be invisible of what other agents are doing. single machine coexistence make it
+> possibel for agents to see what other agents are working on
+
+(Agreed answer: "glass walls", see `plan.md`.)
+
 Research and plan only. No installer, no product code yet.
 
 ## Deliverables, in `docs/`
