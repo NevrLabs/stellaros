@@ -1,8 +1,8 @@
 # StellarOS plan
 
 Status: proposal, 26 Dec 2026. Research and plan only; no product code exists. Reviewed twice by a model from
-another family. Both rounds ended in "reject"; their findings are worked in, and the last fixes were not
-reviewed again.
+another family. Both rounds ended in "reject"; their findings are worked in. The last fixes, and the changes
+after the owner's answers (Ubuntu host, access per session, btrfs next to XFS), were not reviewed again.
 Read with the [t3os study](t3os-study.md) and the [storage spike](storage-spike.md). Words in **bold**
 at first use are in the [glossary](#glossary).
 
@@ -12,15 +12,17 @@ at first use are in the [glossary](#glossary).
    this agent its own copy of the project, database included, in a few seconds, and throw it away
    safely". That is one small Rust service. It runs on any Linux machine and is useful before an
    installer exists.
-2. **Use both filesystems, each for what suits it.** Databases and machine disks sit directly on XFS. Repos, files and agent environments sit in one btrfs image on that XFS. Databases do **not**
-   go inside the btrfs image: they ran at 42% of the speed there. This is a provisional choice; ZFS is close.
-3. **Four owners, no overlap.** Nix owns the machine, the resource manager owns data and branches, Nomad
-   owns running services, Stellarc owns intent and permission.
-4. **Agents are root in their own environment and nobody on the host.**
-5. **The way in does not depend on the thing it repairs.** An iroh pipe to SSH is always on. NetBird or
+2. **Use both filesystems, each for what suits it.** Databases and machine disks sit directly on XFS. Repos, files and agent environments sit on btrfs, next to it. This is a provisional choice; ZFS is close.
+3. **The host is Ubuntu 26.04 and looks after itself.** Ubuntu brings the kernel and security updates. Nix
+   brings our own parts as one pinned bundle. A snapshot is taken before every update, to undo it if it fails.
+4. **Four owners, no overlap.** Ubuntu and Nix own the machine, the resource manager owns data and branches,
+   Nomad owns running services, Stellarc owns intent and permission.
+5. **Access is chosen per session.** Normally an agent is root in its own environment and nobody on the host.
+   A person can grant one session root on the host.
+6. **The way in does not depend on the thing it repairs.** An iroh pipe to SSH is always on. NetBird or
    Tailscale is a choice on top.
 
-Four decisions are yours: [the base system, agent rights, Nomad's licence, and where btrfs sits](#decisions).
+The owner's four answers of 26 Dec 2026 are [here](#decisions).
 
 ## What StellarOS is
 
@@ -183,7 +185,7 @@ flowchart TB
     N[Nomad<br/>services and previews]
     X[(XFS: databases, seeds, disks)]
     B[(btrfs: repos, files, environments)]
-    H[NixOS: kernel, network, SSH, all of the above]
+    H[Ubuntu 26.04: kernel, network, SSH<br/>Nix bundle: all of the above]
   end
   S -->|run + project| D
   D -->|workspace for this run| R
@@ -198,7 +200,8 @@ flowchart TB
 
 | Owner | Is the only writer of | Must keep working without |
 |---|---|---|
-| **Nix** | System packages, services, firewall, users | everything else |
+| **Ubuntu** | Kernel, drivers, base packages and their security updates | everything else |
+| **Nix bundle** | Our programs, their services and settings, firewall, users | Nomad, Stellarc |
 | **Resource manager** | Resources, branches, leases, snapshots | Nomad, Stellarc |
 | **Nomad** | Which services run, their restarts and health | Stellarc |
 | **Stellarc** | Identity, permission, runs, the record of who did what | any single machine |
@@ -268,41 +271,42 @@ sequenceDiagram
 ```mermaid
 flowchart TB
   subgraph disk[Encrypted disk]
-    OS[System volume<br/>NixOS, stelosd state, logs, remote access]
+    OS[System volume: btrfs<br/>Ubuntu, undone as one piece<br/>stelosd state and logs, never undone]
     LV[Live volume: XFS<br/>live databases, never reflinked]
     subgraph XFS[Work volume: XFS with reflink]
       DB[seeds and database branches]
       VM[machine disks]
-      IMG[trees.btrfs: one image, space reserved, never copied]
     end
-    subgraph BT[Inside trees.btrfs]
+    subgraph BT[Tree volume: btrfs]
       RP[repos and their branches]
       FL[files]
       EN[environments]
       CA[package cache, one snapshot per environment]
     end
   end
-  IMG --- BT
 ```
 
 What the [spike](storage-spike.md) showed, and the rule it gives:
 
 | Measured | Rule |
 |---|---|
-| Copying a 60,000-file tree by XFS reflink takes 5.7 s and 36 MB; a btrfs snapshot takes 8 ms and 0.5 MB | Trees go in btrfs |
-| Postgres did 1,123 transactions per second on XFS and 472 in btrfs on XFS, and wrote 3.6 times as much per transaction there | Databases go directly on XFS |
+| Copying a 60,000-file tree by XFS reflink takes 5.7 s and 36 MB; a btrfs snapshot takes 8 ms and 0.5 MB | Trees go on btrfs |
+| Postgres did 1,123 transactions per second on XFS, 707 on btrfs and 472 in btrfs on XFS | Databases go directly on XFS |
+| Agents' file work was about as fast in a reserved image as on btrfs next to XFS. Small safe writes ran at 61% of the speed in the image | [btrfs goes next to XFS](storage-spike.md#next-to-xfs-or-inside-it) |
 | XFS lost about a fifth of that speed once a branch shared its data. ZFS, btrfs and nested btrfs did not slow down | Live databases are never shared: on their own volume, and copied in full |
 | A plain reflink copy of a busy Postgres folder was **bad 6 times in 12** when checkpoints ran, and good 12 times in 12 when they did not. Backup mode + reflink was right every time, as were all true snapshots | Copy a live database only with Postgres's own backup tool, and check it before it becomes a seed. An easy test would have missed this |
-| A full XFS turns a normal, growing btrfs image **read-only**, while btrfs still reports 4.2 GB free. An image with its space reserved kept working | Reserve the image's space, and block discard on its loop device: `fstrim` would give the space back in spite of the mount option (found in review, to be tested) |
-| Reflinking an image makes its reserved space shared again | Never copy `trees.btrfs`. Branch inside it |
+| A full XFS turns a normal, growing btrfs image **read-only**, while btrfs still reports 4.2 GB free. An image with its space reserved kept working | If an image is used: reserve its space and block discard on its loop device. One `fstrim` shrank an unprotected image from 5,121 to 513 MB; with discard blocked it stayed whole |
+| Reflinking an image makes its reserved space shared again | Never copy such an image while it is in use. Branch inside it |
 | An original and its copy, with the same btrfs ID, mount together on kernel 7.0; 13 at once worked | Useful for moving a whole project, not needed for daily branches |
 | Copying a file in 164,000 pieces took 9 s, and writers waited all of it | Watch the piece count of machine disks. Copy them stopped or accept the pause |
 
-**Does the nesting earn its place?** On a machine that already exists, yes: it needs one file and no new
-partition. On a machine that StellarOS installs itself, **a btrfs volume next to XFS is simpler**. It gives
-the same branches without the image, so without the three rules that keep a reserved image safe. For
-`stelosd` it is the same: a btrfs path and an XFS path. You asked for nesting, so the plan shows it; this is
-[decision 4](#decisions).
+**Next to XFS, not inside it.** Two benchmarks point the same way
+([numbers](storage-spike.md#next-to-xfs-or-inside-it)), and a volume needs none of the three rules that keep an
+image safe. What it costs: the split is chosen at install. The volumes sit on LVM, so btrfs can shrink and
+grow later, but XFS can only grow.
+
+On a machine that already exists and has no room for a volume, a reserved image does the same job. For
+`stelosd` both are only a btrfs path and an XFS path.
 
 Either way, never "one btrfs image per branch". That is slower (0.6 s against 8 ms) and is what breaks on a
 full disk.
@@ -350,27 +354,58 @@ the same library, but today it stores disk images of stopped machines, not folde
 A resource counts as backed up only after a **test restore** started it in quarantine, and the date of that
 test is shown next to it.
 
-## Nix
+## The machine: Ubuntu and Nix
 
-**Recommended: NixOS as the host, Ubuntu 26.04 inside agent environments.**
+**Ubuntu 26.04 is the host. Nix manages only our part of it.** Agents know Ubuntu, downloaded programs run and
+drivers work, so nobody has to learn a special system to repair one.
 
-- The machine is one definition with pinned versions. Two machines installed months apart are the same,
-  and the previous system is one menu entry away. This answers three gaps in t3os at once: unpinned
-  installers, updates by file comparison, no undo.
-- Agents expect Ubuntu: `apt install`, downloaded binaries, Playwright. Those often fail on NixOS itself.
-  Inside the environment they simply work.
-- **Projects may use Nix too**, with a Nix of their own inside the environment. The host's `/nix/store` is not
-  shared: everything in it can be read by everyone, and project code must not be built by the host. Nobody
-  has to learn Nix to use StellarOS.
+**The aim is that agents spend nothing on the machine.** In t3os an update is a task for an agent, who compares
+the old file, the new file and the PC's file. Here nobody does that:
+
+| Work | Who does it |
+|---|---|
+| Security updates | Ubuntu's own `unattended-upgrades`, at a set hour. A restart waits until no run is active |
+| StellarOS, Nomad, dumbpipe, NetBird or Tailscale, firewall, services | One pinned Nix bundle, applied as a whole with [System Manager](https://github.com/numtide/system-manager). Machines on the same version have the same files |
+| Undo | A btrfs snapshot of the system before every update, kernel included |
+| Agent environments | Made from one base, which is rebuilt when it changes. Nobody patches them one by one |
+| A person or an agent | Only when an update was undone. The message says which one and why |
+
 - **Updates undo themselves.** After an update the machine has 10 minutes to prove that `stelosd` is healthy
-  and that a way in that worked before still works. If not, it starts the previous system.
+  and that a way in that worked before still works. If not, it starts the snapshot. `/boot` belongs to the
+  snapshot, or an old system would meet a new kernel. **Not built or tested yet**; it is the first task of
+  phase 3.
+- **Some things must not go back in time:** `stelosd`'s journal, the logs, SSH and iroh keys. They live in a
+  part of the system volume that is not in the snapshot.
 - **What this does not undo:** data. An older program may not read newer data, and a backup does not change
   that by itself. So an update that changes a data format is a separate step: tested backup first, the
   automatic return is off, and going back means restoring.
+- **Projects may use Nix too**, with a Nix of their own inside the environment. The host's `/nix/store` is not
+  shared: everything in it can be read by everyone, and project code must not be built by the host. Nobody
+  has to learn Nix to use StellarOS.
 
-**The alternative** is Ubuntu as the host with [System Manager](https://system-manager.net/) for our part.
-It is familiar and supported since version 1.0, but it only controls `/etc` and services, not the kernel
-or Ubuntu's packages, so rollback is partial.
+System Manager's makers test it on Ubuntu 22.04 and later. It does not control the kernel or Ubuntu's packages;
+that is why the snapshot is needed.
+
+**What Ubuntu gives up against NixOS:** two machines installed months apart have different Ubuntu packages, and
+a change made by hand on the host stays until somebody notices. `stelos status` therefore lists what differs
+from the bundle.
+
+### What an environment costs
+
+Each agent still gets its own Ubuntu, because it is the wall between agents. It is a container, not a virtual
+machine: the host's kernel runs its programs directly. [Measured](storage-spike.md#ubuntu-environments) with ten
+of them running:
+
+| | Per environment |
+|---|---|
+| Start, until Ubuntu inside is ready | 0.7 to 0.9 s |
+| Memory when idle | 21 MB |
+| Disk | 9 MB, on top of one shared base of 574 MB |
+| Processor when idle | 0.02% of one core |
+| Compiling, writing files | Same speed as on the host |
+| Starting a program | 0.15 ms longer (1.31 instead of 1.16 ms) |
+
+The agents themselves, their builds and browsers are what fills the machine, not the environments.
 
 ## Nomad
 
@@ -390,10 +425,14 @@ problem ("agents start servers with `nohup`").
   production, because a job that escapes reaches the scheduler too. Several machines need three servers.
 - **Version:** nixpkgs still has Nomad 1.11, whose support ended on 31 Oct 2026. We pin 2.x from
   HashiCorp's own release, by hash.
-- **Licence:** Nomad is under the Business Source License, now from IBM. Internal use and free products are
-  fine. Putting it in a **paid** product that overlaps with IBM's paid Nomad is not. This is your
-  [decision 3](#decisions). To keep the door open, project files say `[service.web]` and never contain
-  Nomad's own format.
+- **Licence:** StellarOS will be open source and free, so Nomad can stay: its
+  [licence](https://github.com/hashicorp/nomad/blob/main/LICENSE) says that products not provided on a paid
+  basis do not compete. Three things to know:
+  - **Nomad itself is not open source.** The README must say so. Each version becomes open source (MPL 2.0)
+    after four years.
+  - **Paid support counts as paid.** Whoever sells StellarOS, or hosting or support for it, asks IBM first.
+    That includes us.
+  - Project files say `[service.web]` and never contain Nomad's own format, so Nomad can be replaced.
 
 ## Connectivity
 
@@ -440,9 +479,29 @@ every private address.
 
 ## Isolation and security
 
-**Recommended: an agent is root inside its environment and has no rights on the host.** `sudo`, `apt`,
-containers and browsers work without prompts, which is the good half of t3os. It cannot see other
-agents' files, the host, Nomad or `stelosd`'s data.
+**Access is chosen when a session starts:**
+
+| Access | What the agent can do | Who allows it |
+|---|---|---|
+| **`environment`** (default) | Everything inside its own Ubuntu, without prompts: `sudo`, `apt`, its own services. It cannot see other agents' files, the host, Nomad or `stelosd`'s data | Whoever may start the run |
+| **`host`** | Everything on the machine, like t3os. For setting up or repairing it | A person who administers the machine, in Stellarc, for this session only |
+
+**A session with host access has no walls.** It can read every other session's files and logins and switch off
+any rule in this document. So:
+
+- **A person approves it each time.** An agent cannot grant it to itself or to another agent, and
+  `stellaros.toml` cannot ask for it.
+- It ends with the session, after two hours at most. Before it starts, the system is snapshotted and the start
+  is recorded off the machine, because everything on the machine can be changed afterwards.
+- Work with `sensitive` data does not start while it runs. If such work is already running, the person who
+  approves is told first.
+- **Ending it does not prove that nothing was left behind.** `stelos status` shows what differs from the bundle,
+  but such a session could have changed that too. After one you do not trust, reinstall, restore the data, and
+  replace the logins that were on the machine.
+- Stellarc being down must not lock you out: you can always get in over SSH yourself and start one there.
+- Host access can be switched off for a machine at install.
+
+The rest of this chapter is about `environment`.
 
 "Root inside" is only safe with settings that are not the default. Every environment gets:
 
@@ -451,6 +510,8 @@ agents' files, the host, Nomad or `stelosd`'s data.
   mesh, Nomad or other environments.
 - **Its own copy of the package cache**, a snapshot of one that only the host fills. A shared writable cache
   would let one agent plant code in another's build.
+- **A second `/proc` and `/sys` of its own**, so that Docker works inside
+  ([tested](storage-spike.md#ubuntu-environments)). Never the host's.
 - **No control sockets**: not `stelosd`'s, Nomad's, systemd's or a container engine's.
 - **Its own database server**, under its own user and without network. The agent owns the data but is not
   Postgres's superuser, who could run programs outside the environment.
@@ -504,8 +565,8 @@ flowchart LR
 | # | What crosses | Control |
 |---|---|---|
 | 1 | Sign-in | Stellarc Auth |
-| 2 | Run, project, allowed resources | Machine's own token. Limited to this machine and org, can be revoked. No answer means no |
-| 3 | "Workspace for run 42" | Unix socket. The kernel tells `stelosd` who is calling; only the daemon and admins may |
+| 2 | Run, project, allowed resources, access | Machine's own token. Limited to this machine and org, can be revoked. No answer means no |
+| 3 | "Workspace for run 42" | Unix socket. The kernel tells `stelosd` who is calling; only the daemon and admins may. `host` access also needs a named person's approval |
 | 4 | Real data copied | Allowed for this run and this data class. Branch keeps the source's class |
 | 5 | Harness start | Fixed environment variables; never the machine's token |
 | 6 | Model and tool calls | Credential for this run only; every call checked and logged |
@@ -568,7 +629,7 @@ Each phase is useful alone and ends with checks that ran for real.
 `stelosd` and `stelos` in Rust, on an ordinary Linux machine with one XFS volume **for the work**. The live
 database and the system are on other storage, or the database is on another machine. Two kinds: **repo** and
 **Postgres**. Used by hand, or by agents you trust as much as yourself: **there is no wall between agents
-yet, and no Stellarc.** No NixOS, Nomad, installer or screens.
+yet, and no Stellarc.** No Nix bundle, Nomad, installer or screens.
 
 Done when:
 - [ ] A workspace with a 60,000-file repo and a 1 GB Postgres, from a seed, is ready in under 3 seconds.
@@ -582,7 +643,8 @@ Done when:
 - [ ] Unpushed commits, stashes and ignored files come back from the trash.
 - [ ] The work volume is filled: a live database on its own volume keeps committing, and new branches are
       refused with a clear message.
-- [ ] The space reserved for the btrfs image is still reserved after `fstrim` and a restart.
+- [ ] If an image is used instead of a btrfs volume: its space is still reserved after a restart and `fstrim`.
+      (`fstrim` alone is tested. The block on discard must be set again at every start.)
 - [ ] **XFS + btrfs is compared with ZFS on a real disk**, nearly full and after many branches, with several
       runs at once. If ZFS is as fast and simpler to run, we switch here, before anything depends on it.
 
@@ -591,17 +653,20 @@ Done when:
 Agent environments, on the same ordinary Linux machine, and the three changes in the Stellarc daemon. From
 here on two agents can share a machine.
 
-Done when: two Stellarc runs work on one project at once, and with root inside, neither can read the other,
+Done when: two Stellarc runs work on one project at once, each using Docker and a browser, and with root inside, neither can read the other,
 the host, `stelosd` or the LAN; an attempt that lost its lease cannot merge, and with Stellarc unreachable but the
 forge reachable its last push credential stops within the hour; a run survives
-Stellarc being away and reports afterwards.
+Stellarc being away and reports afterwards; a run without a person's approval cannot get `host` access, and
+one that has it loses it when the session ends.
 
 ### 3. The machine
 
-NixOS definition, iroh pipe, NetBird or Tailscale, private screens (from t3os), disk encryption, updates that
-undo themselves, backups with a test restore. Installed by hand from the NixOS installer.
+Ubuntu 26.04 on a btrfs system volume, our Nix bundle, iroh pipe, NetBird or Tailscale, private screens (from
+t3os), disk encryption, updates that undo themselves, backups with a test restore. Installed by hand from the
+Ubuntu installer.
 
-Done when: an update that breaks the network undoes itself; you get in from another network with the mesh
+Done when: an update that breaks the network undoes itself, and so does a kernel that does not start; the
+machine runs 30 days, updates included, without a person or agent working on it; you get in from another network with the mesh
 off, using the address you were given at install; a wiped machine is restored from backup on other hardware.
 
 ### 4. Services
@@ -629,17 +694,14 @@ real project needs it.
 
 ### Yours
 
-The first three were asked on 26 Dec 2026 and are not answered yet; the plan uses the recommended answer.
-The fourth came out of the review.
+Answered on 26 Dec 2026.
 
-| # | Question | Recommended, used in this plan | If you choose otherwise |
+| # | Question | Your answer | What the plan does with it |
 |---|---|---|---|
-| 1 | What is it built on? | **NixOS host, agents work in Ubuntu environments** | Ubuntu host with Nix for our layer: familiar, but only partial rollback. Changes phases 3 and 5, not 1 or 2 |
-| 2 | How much may an agent control? | **Full root inside its own environment, nothing on the host** | Root on the whole machine, like t3os: simpler, but branches and leases become a convention any agent can break |
-| 3 | Will StellarOS be sold? | **Not assumed. Nomad stays replaceable; ask IBM in writing before selling** | Free or internal only: nothing more to do. Definitely sold: use another scheduler from the start |
-| 4 | On machines that StellarOS installs: btrfs inside XFS, or next to it? | **Next to it.** Same branches, no image to protect from `fstrim` and a full disk. The plan still shows nesting, because you asked for it | Nested: works, with three rules that must never be broken. Nice side: the split can change later without repartitioning |
-
-None of them blocks phase 1, which runs on an existing machine and uses the image.
+| 1 | What is it built on? | **Leaning to Ubuntu 26.04**, with as little machine work for agents as possible | Ubuntu updates itself, Nix manages only our part, a snapshot undoes a bad update. [More](#the-machine-ubuntu-and-nix) |
+| 2 | How much may an agent control? | **Depends on the session**: root in its environment, possibly root on the host | Two access levels. `host` needs a person's approval each time. [More](#isolation-and-security) |
+| 3 | Will StellarOS be sold? | **No, open source** | Nomad stays. Selling it or support for it later needs IBM's word first. [More](#nomad) |
+| 4 | btrfs inside XFS, or next to it? | **Either, but benchmark it** | Next to it. [Numbers](storage-spike.md#next-to-xfs-or-inside-it) |
 
 ### Taken in this plan
 
@@ -655,6 +717,8 @@ You can overrule any of these.
 8. Agent environments are systemd units, not Nomad jobs.
 9. One org per machine.
 10. Stock dumbpipe first, our own iroh program later.
+11. Apache-2.0 for StellarOS's own code. (Stellarc's core uses FSL, which is not an open-source licence.) The
+    repo stays private until names of internal machines are out of `docs/`, its history included.
 
 ## Risks and what is not proven
 
@@ -664,9 +728,10 @@ You can overrule any of these.
 | Large databases | Not tested. Each refresh is a full copy, with load on the live database | Measure with a real one in phase 1. If too slow: a reflinked refresh, with its own safety tests |
 | Kernel changes | Mounting copies with the same ID relies on a btrfs feature from kernel 6.7. Tested on 7.0 | Daily branches do not use it. Kernel is pinned; the test runs before each kernel update |
 | btrfs warnings | Kernel 7.0 logged "unable to release extent buffer" at unmount, on plain images too. Checks found no damage | Report upstream, watch in phase 1 |
-| Ubuntu in nspawn | Not tried: Docker inside, browser sandboxes, GPU | First task of phase 2, on an ordinary machine. If Docker inside fails, use Podman or go to Strong earlier |
+| Ubuntu in nspawn | Works, Docker included. Not tried: browser sandboxes, graphics cards | First task of phase 2. If browsers fail, go to Strong earlier |
 | Nomad running Nix-built services | Volume plugin tested, this was not | First task of phase 4 |
-| Nomad's licence | We read it; we are not lawyers | Written answer from IBM before anything is sold |
+| Undoing Ubuntu updates | btrfs snapshots work; starting an old system with its old kernel was not tried | First task of phase 3. If it fails, NixOS as the host is the way back |
+| Nomad's licence | We read it; we are not lawyers | Written answer from IBM before StellarOS or support for it is sold |
 | Too much at once | Nix + Nomad + two filesystems + two networks is a lot to run | Phase 1 uses one filesystem pair and nothing else, and may reduce it to one. Each later part can be left out |
 
 ## Rejected
@@ -675,7 +740,8 @@ You can overrule any of these.
 |---|---|
 | Fork t3os | Its value is the installer and lessons, which we take. Its core idea (every agent is root) is the opposite of ours |
 | Everything on btrfs, no XFS | Simplest, and snapshots were always right. But databases are slower, and turning off copy-on-write for them also turns off checksums |
-| ZFS | **The closest call.** Right in every test, one filesystem instead of two, and as fast as XFS once data is shared (963 against 911 transactions per second, within the noise). XFS is faster only for unshared databases (1,123 against 914). How ZFS ages was not measured. We start with XFS + btrfs because you asked for it and it is part of the kernel, not because the numbers settle it. ZFS is a separate module that must be matched to each new kernel, and its licence needs a look before shipping it in a sold product. Phase 1 compares them again on a real disk |
+| ZFS | **The closest call.** Right in every test, one filesystem instead of two, and as fast as XFS once data is shared (963 against 911 transactions per second, within the noise). XFS is faster only for unshared databases (1,123 against 914). How ZFS ages was not measured. We start with XFS + btrfs because you asked for it and it is part of the kernel, not because the numbers settle it. **With Ubuntu as the host, the case against ZFS got weaker:** Ubuntu ships a ZFS that fits its kernel. Its licence needs a look before we put it in an installer. Phase 1 compares them again on a real disk |
+| NixOS as the host | Two machines are exactly alike, and undo is built in. But agents and downloaded programs expect Ubuntu, and so do you |
 | LVM thin volumes | About 0.25 s per branch, but every branch is a separate filesystem with its own free space, and nothing is shared between projects |
 | A btrfs image per branch | About 75 times slower than a snapshot inside one, and unsafe when the disk is full |
 | Git worktrees | Shared `.git` between agents |
@@ -696,12 +762,14 @@ You can overrule any of these.
 | **Copy-on-write (CoW)** | A copy shares its data with the original until one of them changes it |
 | **Daemon** | Stellarc's program on each machine that fetches and runs work |
 | **Environment** | An agent's own Ubuntu, separate from the host and from other agents |
+| **Host access** | A session that is root on the whole machine. A person approves it each time |
 | **Harness** | The agent program: Claude Code, Codex, Hermes, arclet |
 | **iroh / dumbpipe** | A library that connects two machines by key instead of address, and a small program that uses it |
 | **Lease** | "I am still using this", renewed every few seconds. No renewal means idle, not deleted |
 | **Managed resource** | A thing the machine knows by name, kind and owner, and looks after |
 | **Mesh** | A private network between your machines: NetBird or Tailscale |
 | **Nested btrfs** | A btrfs filesystem in one file on XFS |
+| **Nix bundle** | Our programs, services and settings for one StellarOS version, pinned and applied as a whole |
 | **Preview** | A service started with a workspace's branches |
 | **Quarantine** | A place without network where a copied database is first started, cleaned and checked |
 | **Reflink** | A copy-on-write copy of one file |
@@ -713,4 +781,4 @@ You can overrule any of these.
 | **Subvolume** | A folder tree that btrfs can snapshot on its own |
 | **Trash** | Where discarded branches wait, read-only, for 14 days |
 | **Workspace** | All branches of one run |
-| **XFS** | The Linux filesystem under everything here. Fast for databases, can reflink |
+| **XFS** | The Linux filesystem for databases and machine disks. Fast, can reflink |
