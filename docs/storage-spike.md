@@ -203,8 +203,9 @@ in the speed test, 1 ms per flush. Middle of three rounds, in random order.
 | Flushes sent to the disk in all | 1,044 | 3,123 | 3,487 |
 | Written to the disk in all | 1,456 MB | 1,456 MB | 1,481 MB |
 
-A reserved image costs little for file work. It hurts when a program waits for each small write, because each
-one becomes three flushes. Agents, browsers and test suites do that often.
+A reserved image costs little for file work, but small safe writes ran at 61% of the speed. The whole workload sent
+about three times as many flushes to the disk. That fits, but flushes were not counted for the small writes alone,
+so it is a likely cause and not a proven one.
 
 **The other benchmark agrees.** A separate run on a real NVMe disk
 (kernel 7.0.14, a 13,000-file, 2 GB repo, middle of five) had these numbers:
@@ -247,16 +248,17 @@ taken in turns:
 | Git: add, commit, status on 20,000 files | 0.56 s | 0.60 s | Within the spread |
 | Start 3,000 programs | 3.49 s | 3.94 s | 13% slower: 0.15 ms per program |
 
-Internet access and `apt install` worked. The host's files and processes were not visible, and root inside could
-not change the host's kernel settings.
+Internet access and `apt install` worked. The two host folders we looked for were not there, only the environment's own
+processes were listed, and three tries to change a kernel setting were refused.
 
 **Docker inside an environment works, after one addition.** As delivered, it installed and started but could not
 start a container ("error mounting sysfs"): the kernel allows that only where an uncovered `/proc` and `/sys`
 exist, and nspawn covers parts of both. [`ownproc.py`](spike/ownproc.py) gives the environment a second pair of
 its **own**, the way Incus does. After that, running a container, its internet access and building an image worked,
 with no extra permissions. Through the new pair, 10 processes were visible (206 on the host), and all four tries
-to change a host setting and one to make it writable were refused. It does let an agent read some more facts about
-the host's kernel. Binding the host's own `/proc` in, a common tip on the web, would show it the whole host.
+to change a host setting and one to make it writable were refused. These are five chosen tries, not proof that the
+wall holds. Not everything in `/sys` belongs to one container, so an agent can read more about the host's kernel.
+The plan treats this as experimental until somebody has tried to break it. Binding the host's own `/proc` in, a common tip on the web, would show it the whole host.
 
 Not tested: browsers with their sandbox, graphics cards, speed of the network, and whether a determined attacker
 gets out. The agent program itself is not in these numbers.
@@ -341,6 +343,9 @@ and full filesystems and several branches at once, before we commit.
   **That the four `pgbench` clients wrote all the time was not recorded.**
 - For images, a failed filesystem check was reported but did not lower the "good" count. None failed. The
   script now counts it.
+- In the comparison of btrfs next to and inside XFS, some steps report only whether the last command worked, and
+  a failure in one of the four parallel agents would not have stopped the test. All runs of one kind wrote the same
+  amount to the disk within 1%, so a missing step is unlikely.
 - The plain copy failing shows that the check can catch mixed-up files. There is no such proof for missing
   log files or a single bad index.
 

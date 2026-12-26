@@ -1,8 +1,8 @@
 # StellarOS plan
 
-Status: proposal, 26 Dec 2026. Research and plan only; no product code exists. Reviewed twice by a model from
-another family. Both rounds ended in "reject"; their findings are worked in. The last fixes, and the changes
-after the owner's answers (Ubuntu host, access per session, btrfs next to XFS), were not reviewed again.
+Status: proposal, 26 Dec 2026. Research and plan only; no product code exists. Reviewed three times by a model
+from another family. Each round ended in "reject"; the findings are worked in, and the fixes from the last round
+were not reviewed again.
 Read with the [t3os study](t3os-study.md) and the [storage spike](storage-spike.md). Words in **bold**
 at first use are in the [glossary](#glossary).
 
@@ -14,11 +14,12 @@ at first use are in the [glossary](#glossary).
    installer exists.
 2. **Use both filesystems, each for what suits it.** Databases and machine disks sit directly on XFS. Repos, files and agent environments sit on btrfs, next to it. This is a provisional choice; ZFS is close.
 3. **The host is Ubuntu 26.04 and looks after itself.** Ubuntu brings the kernel and security updates. Nix
-   brings our own parts as one pinned bundle. A snapshot is taken before every update, to undo it if it fails.
+   brings our own parts as one pinned bundle. Updates go into a copy of the system,
+   which is started on trial; the old system stays until the new one has proved itself.
 4. **Four owners, no overlap.** Ubuntu and Nix own the machine, the resource manager owns data and branches,
    Nomad owns running services, Stellarc owns intent and permission.
 5. **Access is chosen per session.** Normally an agent is root in its own environment and nobody on the host.
-   A person can grant one session root on the host.
+   A person can grant one session root on the host; other agents are paused meanwhile.
 6. **The way in does not depend on the thing it repairs.** An iroh pipe to SSH is always on. NetBird or
    Tailscale is a choice on top.
 
@@ -271,7 +272,7 @@ sequenceDiagram
 ```mermaid
 flowchart TB
   subgraph disk[Encrypted disk]
-    OS[System volume: btrfs<br/>Ubuntu, undone as one piece<br/>stelosd state and logs, never undone]
+    OS[System volume: btrfs<br/>Ubuntu: current and previous copy<br/>state of all services: one copy, never undone]
     LV[Live volume: XFS<br/>live databases, never reflinked]
     subgraph XFS[Work volume: XFS with reflink]
       DB[seeds and database branches]
@@ -296,7 +297,7 @@ What the [spike](storage-spike.md) showed, and the rule it gives:
 | XFS lost about a fifth of that speed once a branch shared its data. ZFS, btrfs and nested btrfs did not slow down | Live databases are never shared: on their own volume, and copied in full |
 | A plain reflink copy of a busy Postgres folder was **bad 6 times in 12** when checkpoints ran, and good 12 times in 12 when they did not. Backup mode + reflink was right every time, as were all true snapshots | Copy a live database only with Postgres's own backup tool, and check it before it becomes a seed. An easy test would have missed this |
 | A full XFS turns a normal, growing btrfs image **read-only**, while btrfs still reports 4.2 GB free. An image with its space reserved kept working | If an image is used: reserve its space and block discard on its loop device. One `fstrim` shrank an unprotected image from 5,121 to 513 MB; with discard blocked it stayed whole |
-| Reflinking an image makes its reserved space shared again | Never copy such an image while it is in use. Branch inside it |
+| Reflinking an image makes its reserved space shared again | Never reflink such an image, not even while it is stopped: the sharing stays after it is opened again. Branch inside it. To move it, make a full copy with its own reserved space |
 | An original and its copy, with the same btrfs ID, mount together on kernel 7.0; 13 at once worked | Useful for moving a whole project, not needed for daily branches |
 | Copying a file in 164,000 pieces took 9 s, and writers waited all of it | Watch the piece count of machine disks. Copy them stopped or accept the pause |
 
@@ -364,27 +365,56 @@ the old file, the new file and the PC's file. Here nobody does that:
 
 | Work | Who does it |
 |---|---|
-| Security updates | Ubuntu's own `unattended-upgrades`, at a set hour. A restart waits until no run is active |
+| Security updates | Ubuntu's own `unattended-upgrades`, run in a copy of the system. It takes over at a restart when no run is active. After 7 days of waiting, new runs wait until it is done |
 | StellarOS, Nomad, dumbpipe, NetBird or Tailscale, firewall, services | One pinned Nix bundle, applied as a whole with [System Manager](https://github.com/numtide/system-manager). Machines on the same version have the same files |
-| Undo | A btrfs snapshot of the system before every update, kernel included |
+| Undo | The previous system is kept, kernel included, and starts again by itself if the new one fails |
 | Agent environments | Made from one base, which is rebuilt when it changes. Nobody patches them one by one |
-| A person or an agent | Only when an update was undone. The message says which one and why |
+| A person | When an update failed (the message says which one and why), and to start the rare update that changes a data format |
 
-- **Updates undo themselves.** After an update the machine has 10 minutes to prove that `stelosd` is healthy
-  and that a way in that worked before still works. If not, it starts the snapshot. `/boot` belongs to the
-  snapshot, or an old system would meet a new kernel. **Not built or tested yet**; it is the first task of
-  phase 3.
-- **Some things must not go back in time:** `stelosd`'s journal, the logs, SSH and iroh keys. They live in a
-  part of the system volume that is not in the snapshot.
-- **What this does not undo:** data. An older program may not read newer data, and a backup does not change
-  that by itself. So an update that changes a data format is a separate step: tested backup first, the
-  automatic return is off, and going back means restoring.
+**An update never changes the running system.** Ubuntu's packages and our bundle take the same path:
+
+1. Snapshot the system and update the snapshot. The running system is not touched. If it was changed in the
+   meantime, start again from a new snapshot.
+2. Give the new system its own start entry with a limited number of tries, and its own kernel on the EFI
+   partition. The old entry and kernel stay as they are.
+3. Restart into the new one. **Now** the 10 minutes begin: `stelosd` must be healthy, and a check **from outside
+   the machine** must get in.
+4. Only then is it marked good. Otherwise the machine restarts, and once the tries are used up, the old system
+   starts. That update is not tried again, and you are told.
+
+The counting is done by the boot loader ([systemd's method](https://systemd.io/AUTOMATIC_BOOT_ASSESSMENT/)), so it
+also works when the new kernel never gets far enough to run our check. It has to be `systemd-boot`, not Ubuntu's
+usual GRUB: GRUB cannot reliably write to a `/boot` on btrfs, and then a "try once" start repeats for ever.
+
+**What it cannot do:** a kernel that crashes restarts by itself. One that hangs before the PC's watchdog runs
+needs somebody to switch the PC off and on; after that the old system starts. **None of this is built or tested.**
+It is the first task of phase 3.
+
+**State never goes back in time.** The system copies hold programs and settings. Everything a service writes lives
+once, outside them, and both systems use it:
+
+| Service | State kept outside |
+|---|---|
+| `stelosd` | Journal of resources and branches |
+| Stellarc daemon | Machine token, claimed runs, reports not yet sent |
+| Nomad | Its whole data folder, for server and client |
+| NetBird or Tailscale, iroh, SSH | Keys, machine identity, and who may log in, so that a removed key stays removed |
+| All | Logs, home folders |
+
+A service whose state folder is not declared does not get into the bundle.
+
+- **Automatic updates must be able to go back:** the old version has to read what the new one wrote. That is
+  tested before a bundle is released.
+- **An update that changes a data format is not automatic.** A person starts it. All writers stop, a backup is made
+  and test-restored, the update runs and is checked, and only then may they write again. Until that moment going
+  back loses nothing. Afterwards the way is forward; restoring the backup would lose what was written since, and
+  the machine says so before it does it.
 - **Projects may use Nix too**, with a Nix of their own inside the environment. The host's `/nix/store` is not
   shared: everything in it can be read by everyone, and project code must not be built by the host. Nobody
   has to learn Nix to use StellarOS.
 
 System Manager's makers test it on Ubuntu 22.04 and later. It does not control the kernel or Ubuntu's packages;
-that is why the snapshot is needed.
+that is why whole copies of the system are needed.
 
 **What Ubuntu gives up against NixOS:** two machines installed months apart have different Ubuntu packages, and
 a change made by hand on the host stays until somebody notices. `stelos status` therefore lists what differs
@@ -427,11 +457,13 @@ problem ("agents start servers with `nohup`").
   HashiCorp's own release, by hash.
 - **Licence:** StellarOS will be open source and free, so Nomad can stay: its
   [licence](https://github.com/hashicorp/nomad/blob/main/LICENSE) says that products not provided on a paid
-  basis do not compete. Three things to know:
-  - **Nomad itself is not open source.** The README must say so. Each version becomes open source (MPL 2.0)
-    after four years.
-  - **Paid support counts as paid.** Whoever sells StellarOS, or hosting or support for it, asks IBM first.
-    That includes us.
+  basis do not compete. What to know:
+  - **Nomad itself is not open source.** Every copy we pass on, for example in the installer, must show its full
+    licence clearly. Each version becomes open source (MPL 2.0) after four years.
+  - **What is not allowed** is a paid product that overlaps significantly with IBM's paid Nomad and has Nomad in
+    it or needs it. "Paid" includes paid support. Paid alone is not enough for it to be forbidden.
+  - **Our own rule, stricter than the licence:** ask IBM in writing before we sell StellarOS, or hosting or
+    support for it.
   - Project files say `[service.web]` and never contain Nomad's own format, so Nomad can be replaced.
 
 ## Connectivity
@@ -483,23 +515,30 @@ every private address.
 
 | Access | What the agent can do | Who allows it |
 |---|---|---|
-| **`environment`** (default) | Everything inside its own Ubuntu, without prompts: `sudo`, `apt`, its own services. It cannot see other agents' files, the host, Nomad or `stelosd`'s data | Whoever may start the run |
+| **`environment`** (default) | Everything inside its own Ubuntu, without prompts: `sudo`, `apt`, its own services. Other agents' files, the host's files, Nomad and `stelosd`'s data are kept from it | Whoever may start the run |
 | **`host`** | Everything on the machine, like t3os. For setting up or repairing it | A person who administers the machine, in Stellarc, for this session only |
 
-**A session with host access has no walls.** It can read every other session's files and logins and switch off
-any rule in this document. So:
+**A session with host access has no walls.** It can read everything on the machine, other sessions' files and
+logins included, and switch off any rule in this document. No software on the same machine can prevent that. So
+the protection lies in when it is allowed and in what happens afterwards:
 
-- **A person approves it each time.** An agent cannot grant it to itself or to another agent, and
-  `stellaros.toml` cannot ask for it.
-- It ends with the session, after two hours at most. Before it starts, the system is snapshotted and the start
-  is recorded off the machine, because everything on the machine can be changed afterwards.
-- Work with `sensitive` data does not start while it runs. If such work is already running, the person who
-  approves is told first.
-- **Ending it does not prove that nothing was left behind.** `stelos status` shows what differs from the bundle,
-  but such a session could have changed that too. After one you do not trust, reinstall, restore the data, and
-  replace the logins that were on the machine.
-- Stellarc being down must not lock you out: you can always get in over SSH yourself and start one there.
-- Host access can be switched off for a machine at install.
+- **A person approves it each time, in Stellarc.** An agent cannot grant it to itself or to another agent, and
+  `stellaros.toml` cannot ask for it. The person sees which projects and `sensitive` data are on the machine,
+  because approving means that the session can read them.
+- **It has the machine to itself.** Other agents are paused before it starts and no new ones begin. That stops
+  them from working beside it; it does not hide their files.
+- **It is recorded off the machine first.** No approval or no confirmed record means no session. If Stellarc is
+  down, there is none. **You** can still get in over SSH with your own key, which depends on none of this.
+- **The time limit takes back the permission, not the power.** When the session ends, or after two hours, `stelosd`
+  withdraws the grant and stops what it started. A root session could have left something behind that survives
+  this, and `stelos status` could have been changed too.
+- **Then the person who approved says whether they trust the result.** If yes, the paused agents go on. If no, or
+  without an answer, `sensitive` work stays paused until the machine was reinstalled from a clean medium, its data
+  restored and the logins that were on it replaced.
+- It is switched off by default on machines that hold `sensitive` data, and can be switched off anywhere.
+
+**Every other rule about agents in this document means `environment`**: the trash, no Nomad token, no access to the
+host.
 
 The rest of this chapter is about `environment`.
 
@@ -511,7 +550,8 @@ The rest of this chapter is about `environment`.
 - **Its own copy of the package cache**, a snapshot of one that only the host fills. A shared writable cache
   would let one agent plant code in another's build.
 - **A second `/proc` and `/sys` of its own**, so that Docker works inside
-  ([tested](storage-spike.md#ubuntu-environments)). Never the host's.
+  ([tested](storage-spike.md#ubuntu-environments)). Never the host's. **Experimental** until the walls are tested
+  with it in phase 2: parts of `/sys` describe the host's kernel to every container.
 - **No control sockets**: not `stelosd`'s, Nomad's, systemd's or a container engine's.
 - **Its own database server**, under its own user and without network. The agent owns the data but is not
   Postgres's superuser, who could run programs outside the environment.
@@ -654,10 +694,12 @@ Agent environments, on the same ordinary Linux machine, and the three changes in
 here on two agents can share a machine.
 
 Done when: two Stellarc runs work on one project at once, each using Docker and a browser, and with root inside, neither can read the other,
-the host, `stelosd` or the LAN; an attempt that lost its lease cannot merge, and with Stellarc unreachable but the
+the files of the host, `stelosd` or the LAN; an attempt that lost its lease cannot merge, and with Stellarc unreachable but the
 forge reachable its last push credential stops within the hour; a run survives
-Stellarc being away and reports afterwards; a run without a person's approval cannot get `host` access, and
-one that has it loses it when the session ends.
+Stellarc being away and reports afterwards; a run without a person's approval, or
+without a record off the machine, cannot get `host` access; other agents are paused while one has it; at its end the
+grant is withdrawn, and `sensitive` work waits for the person's answer. Somebody who did not build it has tried to
+get out of an environment, with the second `/proc` and `/sys` in place.
 
 ### 3. The machine
 
@@ -665,7 +707,9 @@ Ubuntu 26.04 on a btrfs system volume, our Nix bundle, iroh pipe, NetBird or Tai
 t3os), disk encryption, updates that undo themselves, backups with a test restore. Installed by hand from the
 Ubuntu installer.
 
-Done when: an update that breaks the network undoes itself, and so does a kernel that does not start; the
+Done when: after an update that breaks the network, and after one whose kernel crashes, the old system is back
+without help; after one whose kernel hangs, it is back when the PC was switched off and on; the encrypted disk
+unlocks by itself in the old and the new system; no job, report or branch is lost or comes back in any of these; the
 machine runs 30 days, updates included, without a person or agent working on it; you get in from another network with the mesh
 off, using the address you were given at install; a wiped machine is restored from backup on other hardware.
 
@@ -698,8 +742,8 @@ Answered on 26 Dec 2026.
 
 | # | Question | Your answer | What the plan does with it |
 |---|---|---|---|
-| 1 | What is it built on? | **Leaning to Ubuntu 26.04**, with as little machine work for agents as possible | Ubuntu updates itself, Nix manages only our part, a snapshot undoes a bad update. [More](#the-machine-ubuntu-and-nix) |
-| 2 | How much may an agent control? | **Depends on the session**: root in its environment, possibly root on the host | Two access levels. `host` needs a person's approval each time. [More](#isolation-and-security) |
+| 1 | What is it built on? | **Leaning to Ubuntu 26.04**, with as little machine work for agents as possible | Ubuntu updates itself, Nix manages only our part, updates are tried in a copy and the old system stays. [More](#the-machine-ubuntu-and-nix) |
+| 2 | How much may an agent control? | **Depends on the session**: root in its environment, possibly root on the host | Two access levels. `host` needs a person's approval each time and pauses other agents. [More](#isolation-and-security) |
 | 3 | Will StellarOS be sold? | **No, open source** | Nomad stays. Selling it or support for it later needs IBM's word first. [More](#nomad) |
 | 4 | btrfs inside XFS, or next to it? | **Either, but benchmark it** | Next to it. [Numbers](storage-spike.md#next-to-xfs-or-inside-it) |
 
@@ -726,11 +770,11 @@ You can overrule any of these.
 |---|---|---|
 | Speed on real disks | Measured in a VM whose disk was memory slowed to SSD-like limits. Compare the stacks with each other, not with your PC | Compare on a real SSD in phase 1, in a throwaway VM that is given a spare disk of its own. **Never run the script on a machine in use:** it kills databases and wipes its disk |
 | Large databases | Not tested. Each refresh is a full copy, with load on the live database | Measure with a real one in phase 1. If too slow: a reflinked refresh, with its own safety tests |
-| Kernel changes | Mounting copies with the same ID relies on a btrfs feature from kernel 6.7. Tested on 7.0 | Daily branches do not use it. Kernel is pinned; the test runs before each kernel update |
+| Kernel changes | Mounting copies with the same ID relies on a btrfs feature from kernel 6.7. Tested on 7.0 | Daily branches do not use it. Ubuntu updates the kernel by itself, so the test runs again for each new kernel series |
 | btrfs warnings | Kernel 7.0 logged "unable to release extent buffer" at unmount, on plain images too. Checks found no damage | Report upstream, watch in phase 1 |
 | Ubuntu in nspawn | Works, Docker included. Not tried: browser sandboxes, graphics cards | First task of phase 2. If browsers fail, go to Strong earlier |
 | Nomad running Nix-built services | Volume plugin tested, this was not | First task of phase 4 |
-| Undoing Ubuntu updates | btrfs snapshots work; starting an old system with its old kernel was not tried | First task of phase 3. If it fails, NixOS as the host is the way back |
+| Undoing Ubuntu updates | A design, nothing tried: `systemd-boot` with counted tries on Ubuntu, together with Secure Boot, disk encryption and System Manager | First task of phase 3. If it fails, NixOS as the host is the way back |
 | Nomad's licence | We read it; we are not lawyers | Written answer from IBM before StellarOS or support for it is sold |
 | Too much at once | Nix + Nomad + two filesystems + two networks is a lot to run | Phase 1 uses one filesystem pair and nothing else, and may reduce it to one. Each later part can be left out |
 
@@ -762,7 +806,7 @@ You can overrule any of these.
 | **Copy-on-write (CoW)** | A copy shares its data with the original until one of them changes it |
 | **Daemon** | Stellarc's program on each machine that fetches and runs work |
 | **Environment** | An agent's own Ubuntu, separate from the host and from other agents |
-| **Host access** | A session that is root on the whole machine. A person approves it each time |
+| **Host access** | A session that is root on the whole machine. A person approves it each time, and other agents are paused |
 | **Harness** | The agent program: Claude Code, Codex, Hermes, arclet |
 | **iroh / dumbpipe** | A library that connects two machines by key instead of address, and a small program that uses it |
 | **Lease** | "I am still using this", renewed every few seconds. No renewal means idle, not deleted |
