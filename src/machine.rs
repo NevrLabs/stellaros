@@ -1,0 +1,575 @@
+//! Is this machine fit for agents, and what to change. Checking changes nothing and needs no root.
+
+use crate::{Error, Result, err, run};
+use serde::Serialize;
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const INSTALLED: &str = "/usr/local/bin/stellaros";
+const SYSCTL: &str = "/etc/sysctl.d/90-stellaros.conf";
+const UNIT: &str = "/etc/systemd/system/stellaros-storage.service";
+/// Where the agents' disk is mounted. Any btrfs volume will do.
+const AGENTS: &str = "/srv/agents";
+/// That disk, if there is no real one for it. In a folder of root's: whoever could swap it chooses what root mounts.
+const IMAGE: &str = "/var/lib/stellaros/agents.btrfs";
+const GB: u64 = 1 << 30;
+
+/// Kernel settings that agents run into at Ubuntu's defaults. Values already higher are left alone.
+const SETTINGS: [(&str, u64, &str); 3] = [
+    (
+        "fs.inotify.max_user_watches",
+        524_288,
+        "dev servers and agents watch many files",
+    ),
+    (
+        "fs.inotify.max_user_instances",
+        1024,
+        "every dev server and agent needs a few",
+    ),
+    (
+        "vm.max_map_count",
+        1_048_576,
+        "browsers and databases side by side",
+    ),
+];
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Ok,
+    Warn,
+    Fail,
+}
+
+#[derive(Serialize)]
+pub struct Check {
+    pub name: &'static str,
+    pub level: Level,
+    pub found: String,
+    /// What to do about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advice: Option<String>,
+}
+
+fn ok(name: &'static str, found: impl Into<String>) -> Check {
+    Check {
+        name,
+        level: Level::Ok,
+        found: found.into(),
+        advice: None,
+    }
+}
+fn bad(
+    name: &'static str,
+    level: Level,
+    found: impl Into<String>,
+    advice: impl Into<String>,
+) -> Check {
+    Check {
+        name,
+        level,
+        found: found.into(),
+        advice: Some(advice.into()),
+    }
+}
+
+/// The name of whoever runs this. `$USER` is not always set in a service.
+pub fn me() -> Result<String> {
+    run(Command::new("id").arg("-un"))
+}
+pub fn is_root() -> bool {
+    run(Command::new("id").arg("-u")).is_ok_and(|n| n == "0")
+}
+fn has(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| {
+        std::env::split_paths(&p)
+            .chain(["/usr/sbin".into(), "/sbin".into()])
+            .any(|d| d.join(program).is_file())
+    })
+}
+fn text(p: impl AsRef<Path>) -> String {
+    fs::read_to_string(p).unwrap_or_default().trim().to_owned()
+}
+fn setting(name: &str) -> u64 {
+    text(Path::new("/proc/sys").join(name.replace('.', "/")))
+        .parse()
+        .unwrap_or(0)
+}
+fn mounted(what: &str) -> String {
+    run(Command::new("findmnt").args(["-no", what, "-T", AGENTS])).unwrap_or_default()
+}
+/// Nothing, if there is no such folder yet.
+fn fs_type() -> String {
+    run(Command::new("stat").args(["-f", "-c", "%T", AGENTS])).unwrap_or_default()
+}
+fn space(p: &Path) -> Result<(u64, u64)> {
+    let out = run(Command::new("df")
+        .args(["-B1", "--output=avail,size"])
+        .arg(p))?;
+    let n: Vec<u64> = out
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|x| x.parse().ok())
+        .collect();
+    match n[..] {
+        [avail, size] if size > 0 => Ok((avail, size)),
+        _ => err(format!("cannot read the free space of {}", p.display())),
+    }
+}
+/// The loop device under the agents' disk, if it is an image.
+fn loop_device() -> Option<String> {
+    mounted("SOURCE")
+        .strip_prefix("/dev/")
+        .filter(|s| s.starts_with("loop"))
+        .map(|s| s.split('[').next().unwrap_or(s).to_owned())
+}
+fn backing(l: &str) -> PathBuf {
+    text(format!("/sys/block/{l}/loop/backing_file")).into()
+}
+/// `user` is who the agents run as.
+pub fn check(user: &str) -> Vec<Check> {
+    let mut v = vec![kernel(), tools()];
+    v.extend(storage(user));
+    v.extend([
+        postgres(),
+        settings(),
+        memory(),
+        clock(),
+        awake(),
+        updates(),
+        browsers(),
+    ]);
+    v
+}
+
+fn kernel() -> Check {
+    let release = text("/proc/sys/kernel/osrelease");
+    let mut n = release
+        .split(['.', '-'])
+        .map(|x| x.parse::<u32>().unwrap_or(0));
+    let version = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+    // File::lock, id-mapped mounts and simple quotas are all there; older kernels are simply not tested.
+    if version >= (6, 8) {
+        ok("kernel", release)
+    } else {
+        bad(
+            "kernel",
+            Level::Warn,
+            release,
+            "tested on 7.0 (Ubuntu 26.04); 6.8 is the oldest we expect to work",
+        )
+    }
+}
+
+fn tools() -> Check {
+    let missing: Vec<&str> = ["git", "btrfs"].into_iter().filter(|t| !has(t)).collect();
+    if missing.is_empty() {
+        ok("tools", "git, btrfs")
+    } else {
+        bad(
+            "tools",
+            Level::Fail,
+            format!("missing: {}", missing.join(", ")),
+            "sudo stellaros setup",
+        )
+    }
+}
+
+fn storage(user: &str) -> Vec<Check> {
+    if fs_type() != "btrfs" {
+        return vec![bad(
+            "storage",
+            Level::Fail,
+            format!("no btrfs at {AGENTS}, so agents cannot get instant copies"),
+            format!(
+                "sudo stellaros setup --size 50 (GB, taken from this disk), or mount a btrfs disk at {AGENTS}"
+            ),
+        )];
+    }
+    let mut v = vec![];
+    let owner = fs::metadata(AGENTS).map_or(0, |m| m.uid());
+    let uid = run(Command::new("id").args(["-u", user])).unwrap_or_default();
+    v.push(if owner.to_string() == uid {
+        // The device too: a disk that is not mounted leaves an empty folder, perhaps on btrfs as well.
+        ok(
+            "storage",
+            format!("{AGENTS}, btrfs on {}", mounted("SOURCE")),
+        )
+    } else {
+        bad(
+            "storage",
+            Level::Fail,
+            format!("{AGENTS} belongs to user number {owner}, not to {user}"),
+            format!("sudo chown {user}: {AGENTS}"),
+        )
+    });
+    if !mounted("OPTIONS").contains("user_subvol_rm_allowed") {
+        v.push(bad(
+            "fast delete",
+            Level::Warn,
+            "copies are deleted file by file",
+            "add the mount option user_subvol_rm_allowed",
+        ));
+    }
+    if let Some(l) = loop_device() {
+        v.push(image_check(&l));
+    }
+    v.push(match space(Path::new(AGENTS)) {
+        Ok((avail, size)) if avail >= size / 5 => ok(
+            "space",
+            format!("{}% free", avail.saturating_mul(100) / size),
+        ),
+        Ok((avail, size)) => bad(
+            "space",
+            Level::Warn,
+            format!("{}% free", avail.saturating_mul(100) / size),
+            "btrfs needs room to work: keep 20% free",
+        ),
+        Err(e) => bad("space", Level::Fail, e.0, "look at that disk"),
+    });
+    v
+}
+
+/// A full disk under the image, or one disk clean-up inside it, must not be able to break it.
+fn image_check(l: &str) -> Check {
+    let block = text(format!("/sys/block/{l}/queue/discard_max_bytes"));
+    let backing = backing(l);
+    if backing != Path::new(IMAGE) {
+        return bad(
+            "image",
+            Level::Warn,
+            format!("{AGENTS} is on {}, not on {IMAGE}", backing.display()),
+            "not set up by stellaros, so not checked further",
+        );
+    }
+    // `cp` shares space by default, so a plain copy of the image undoes the reservation. Only root can look.
+    let extents = if is_root() {
+        run(Command::new("filefrag").args(["-v", IMAGE]))
+    } else {
+        Ok(String::new())
+    };
+    if let Err(e) = &extents {
+        return bad(
+            "image",
+            Level::Warn,
+            format!("cannot tell whether a copy shares its space: {e}"),
+            "sudo apt install e2fsprogs",
+        );
+    }
+    if extents.is_ok_and(|o| o.contains("shared")) {
+        return bad(
+            "image",
+            Level::Fail,
+            "a copy of it shares its space, so the space is no longer reserved",
+            format!("delete the other copy of {IMAGE}"),
+        );
+    }
+    let reserved = is_reserved();
+    match (reserved, block == "0") {
+        (true, true) => ok("image", "space reserved, and protected from disk clean-up"),
+        (true, false) => bad(
+            "image",
+            Level::Fail,
+            "the next disk clean-up (fstrim) gives its reserved space away",
+            "sudo stellaros setup",
+        ),
+        (false, _) => bad(
+            "image",
+            Level::Fail,
+            "its space is not fully reserved: if the disk fills up, it turns read-only",
+            "sudo stellaros setup",
+        ),
+    }
+}
+
+fn postgres() -> Check {
+    let mut v: Vec<String> = fs::read_dir("/usr/lib/postgresql")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join("bin/pg_basebackup").exists())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    if v.is_empty() {
+        bad(
+            "postgres",
+            Level::Warn,
+            "not installed",
+            "only needed for copies of a database: install the version the live one runs",
+        )
+    } else {
+        ok("postgres", v.join(", "))
+    }
+}
+
+fn settings() -> Check {
+    let low: Vec<String> = SETTINGS
+        .iter()
+        .filter(|(n, want, _)| setting(n) < *want)
+        .map(|(n, want, why)| format!("{n} is {}, want {want} ({why})", setting(n)))
+        .collect();
+    if low.is_empty() {
+        ok("kernel settings", "fit for many agents")
+    } else {
+        bad(
+            "kernel settings",
+            Level::Warn,
+            low.join("; "),
+            "sudo stellaros setup",
+        )
+    }
+}
+
+fn memory() -> Check {
+    let info = text("/proc/meminfo");
+    let gb = |k: &str| {
+        info.lines()
+            .find_map(|l| l.strip_prefix(k))
+            .and_then(|l| l.split_whitespace().next())
+            .and_then(|n| n.parse::<f64>().ok())
+            .unwrap_or(0.0)
+            / f64::from(1 << 20)
+    };
+    let (total, swap) = (gb("MemTotal:"), gb("SwapTotal:"));
+    let found = format!("{total:.0} GB, {swap:.0} GB swap");
+    if swap > 0.0 {
+        ok("memory", found)
+    } else {
+        bad(
+            "memory",
+            Level::Warn,
+            found,
+            "without swap, one greedy build gets something killed at once. Add a few GB, or zram",
+        )
+    }
+}
+
+fn clock() -> Check {
+    match run(Command::new("timedatectl").args(["show", "-p", "NTPSynchronized", "--value"]))
+        .as_deref()
+    {
+        Ok("yes") => ok("clock", "synchronized"),
+        _ => bad(
+            "clock",
+            Level::Warn,
+            "not synchronized",
+            "logins and certificates fail when the clock is off: sudo timedatectl set-ntp true",
+        ),
+    }
+}
+
+fn awake() -> Check {
+    // is-enabled answers "masked" with a failing exit code, so look at the output only.
+    let out = Command::new("systemctl")
+        .args(["is-enabled", "sleep.target"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default();
+    if out.starts_with("masked") {
+        ok("sleep", "never")
+    } else {
+        bad(
+            "sleep",
+            Level::Warn,
+            "this machine may fall asleep, and agents with it",
+            "if it is a server: sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target",
+        )
+    }
+}
+
+fn updates() -> Check {
+    let on = run(Command::new("apt-config").args(["dump", "APT::Periodic::Unattended-Upgrade"]))
+        .is_ok_and(|o| o.contains("\"1\""))
+        && Path::new("/usr/bin/unattended-upgrade").exists();
+    if on {
+        ok("security updates", "automatic")
+    } else {
+        bad(
+            "security updates",
+            Level::Warn,
+            "not automatic",
+            "sudo apt install unattended-upgrades && sudo dpkg-reconfigure -plow unattended-upgrades",
+        )
+    }
+}
+
+fn browsers() -> Check {
+    if setting("kernel.apparmor_restrict_unprivileged_userns") == 0 {
+        return ok("browser sandbox", "allowed");
+    }
+    bad(
+        "browser sandbox",
+        Level::Warn,
+        "Ubuntu blocks the sandbox of downloaded browsers (Playwright, Electron)",
+        "not changed for you, because it protects the whole machine. To allow it: sysctl kernel.apparmor_restrict_unprivileged_userns=0",
+    )
+}
+
+/// Sets up what [`check`] marks as fixable. Returns what was changed. Safe to repeat.
+pub fn setup(user: &str, size_gb: Option<u64>) -> Result<Vec<String>> {
+    if !is_root() {
+        return err("this changes the machine and needs root: sudo stellaros setup");
+    }
+    let uid = run(Command::new("id").args(["-u", user]));
+    if uid.as_deref().unwrap_or("0") == "0" {
+        return err("say who the agents run as: --user <name>, and not root");
+    }
+    // One at a time: two would install and make the image over each other.
+    let lock = fs::File::create("/run/stellaros.lock")?;
+    lock.lock()?;
+    let mut done = vec![];
+    if !has("git") || !has("btrfs") {
+        run(Command::new("apt-get").args(["update", "-q"]))?;
+        run(Command::new("apt-get")
+            .args(["install", "-y", "-q", "git", "btrfs-progs"])
+            .env("DEBIAN_FRONTEND", "noninteractive"))?;
+        done.push("installed git and btrfs-progs".into());
+    }
+
+    // On a system disk with btrfs, a folder is all it takes.
+    fs::create_dir_all(AGENTS)?;
+    if fs_type() != "btrfs" || Path::new(IMAGE).exists() {
+        // Mounting over them would hide them.
+        if fs_type() != "btrfs" && fs::read_dir(AGENTS)?.next().is_some() {
+            return err(format!(
+                "there are files in {AGENTS}, and it is not on btrfs. Move them away first"
+            ));
+        }
+        if !Path::new(IMAGE).exists() {
+            let Some(size) = size_gb else {
+                return err("say how much space agents may take from this disk: --size <GB>");
+            };
+            make_image(size)?;
+            done.push(format!("reserved {size} GB in {IMAGE}"));
+        }
+        // The service below runs this program as root, so it must be a copy that only root can change.
+        let me = std::env::current_exe()?;
+        if me != Path::new(INSTALLED) && fs::read(&me)? != fs::read(INSTALLED).unwrap_or_default() {
+            let tmp = format!("{INSTALLED}.new");
+            fs::copy(&me, &tmp)?;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
+            fs::rename(&tmp, INSTALLED)?;
+            done.push(format!("installed {INSTALLED}"));
+        }
+        let unit = format!(
+            "[Unit]\nDescription=Disk for agents\nRequiresMountsFor={IMAGE}\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={INSTALLED} mount\n\n[Install]\nWantedBy=multi-user.target\n"
+        );
+        if fs::read_to_string(UNIT).unwrap_or_default() != unit {
+            fs::write(UNIT, unit)?;
+            run(Command::new("systemctl").arg("daemon-reload"))?;
+            done.push(format!("{AGENTS} is mounted at every start"));
+        }
+        run(Command::new("systemctl").args(["enable", "-q", "stellaros-storage.service"]))?;
+        mount()?;
+        run(Command::new("systemctl").args(["start", "stellaros-storage.service"]))?;
+    }
+    let owner = fs::metadata(AGENTS)?.uid();
+    if owner == 0 {
+        run(Command::new("chown").arg(format!("{user}:")).arg(AGENTS))?;
+        done.push(format!("{AGENTS} belongs to {user}"));
+    } else if uid.is_ok_and(|u| u != owner.to_string()) {
+        return err(format!(
+            "{AGENTS} belongs to user number {owner}, not to {user}. If that is wrong: sudo chown {user}: {AGENTS}"
+        ));
+    }
+
+    let low: Vec<_> = SETTINGS
+        .iter()
+        .filter(|(n, want, _)| setting(n) < *want)
+        .collect();
+    if !low.is_empty() {
+        // Keep lines from an earlier run: those settings look fine now only because of them.
+        let mut lines = text(SYSCTL);
+        for (n, want, why) in &low {
+            lines += &format!("\n# {why}\n{n} = {want}");
+        }
+        fs::write(SYSCTL, lines.trim_start().to_owned() + "\n")?;
+        run(Command::new("sysctl").args(["-q", "-p", SYSCTL]))?;
+        done.push(format!(
+            "raised {} in {SYSCTL}",
+            low.iter().map(|(n, ..)| *n).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(done)
+}
+
+fn make_image(size_gb: u64) -> Result<()> {
+    let folder = Path::new(IMAGE).parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(folder)?;
+    let (avail, total) = space(folder)?;
+    let size = size_gb.saturating_mul(GB);
+    if size_gb == 0 || avail.saturating_sub(size) < total / 5 {
+        return err(format!(
+            "{size_gb} GB would leave less than 20% of this disk free. At most {} GB",
+            avail.saturating_sub(total / 5) / GB
+        ));
+    }
+    let tmp = format!("{IMAGE}.new"); // only a finished image gets the real name
+    let _ = fs::remove_file(&tmp);
+    let made = run(Command::new("fallocate").args(["-l", &size.to_string(), &tmp]))
+        .and_then(|_| run(Command::new("mkfs.btrfs").args(["-q", "-K", &tmp])));
+    if let Err(e) = made {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    fs::File::open(&tmp)?.sync_all()?;
+    Ok(fs::rename(tmp, IMAGE)?)
+}
+
+/// Attaches the image. Its protection from disk clean-up belongs to the attachment, so it is set here every time.
+pub fn mount() -> Result<()> {
+    if !is_root() {
+        return err("mounting needs root");
+    }
+    // Whoever can read the image can read everything in it.
+    fs::set_permissions(IMAGE, fs::Permissions::from_mode(0o600))?;
+    let on = loop_device().filter(|l| backing(l) == Path::new(IMAGE));
+    let already = on.is_some();
+    let device = match on {
+        Some(l) => format!("/dev/{l}"),
+        None if fs_type() == "btrfs" => {
+            return err(format!(
+                "{AGENTS} is on {}, not on {IMAGE}. Keep one of the two",
+                mounted("SOURCE")
+            ));
+        }
+        None => run(Command::new("losetup").args([
+            "--find",
+            "--show",
+            "--nooverlap",
+            "--direct-io=on",
+            IMAGE,
+        ]))
+        .or_else(|_| {
+            run(Command::new("losetup").args(["--find", "--show", "--nooverlap", IMAGE]))
+        })?,
+    };
+    let block =
+        PathBuf::from(device.replacen("/dev", "/sys/block", 1)).join("queue/discard_max_bytes");
+    fs::write(&block, "0")?;
+    if text(&block) != "0" {
+        return Err(Error(format!(
+            "cannot protect {device} from disk clean-up, so it is not mounted"
+        )));
+    }
+    if !already {
+        run(Command::new("mount")
+            .args(["-o", "noatime,nosuid,nodev,user_subvol_rm_allowed"])
+            .arg(&device)
+            .arg(AGENTS))?;
+    }
+    // Take back space given away before. Only then: fallocate wants free space even for a file that has all of its own.
+    if is_reserved() {
+        return Ok(());
+    }
+    let size = fs::metadata(IMAGE)?.len().to_string();
+    run(Command::new("fallocate").args(["-l", &size, IMAGE])).map(drop)
+}
+fn is_reserved() -> bool {
+    fs::metadata(IMAGE).is_ok_and(|m| m.blocks() * 512 >= m.len())
+}

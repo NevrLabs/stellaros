@@ -18,13 +18,7 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked --release
-      - name: Install Postgres 18
+      - name: Set this machine up for real
         run: |
-          sudo apt-get install -y postgresql-common btrfs-progs
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -y postgresql-18
-      - name: Set this machine up with the doctor, then test for real
-        run: |
-          sudo touch /etc/stellaros-spike-disposable
-          sudo target/release/stellaros doctor --fix --size 6
-          python3 tests/e2e.py 5
+          sudo touch /etc/stellaros-disposable
+          python3 tests/setup.py target/release/stellaros
