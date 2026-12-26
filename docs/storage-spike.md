@@ -20,7 +20,7 @@ Measured on 26 Dec 2026 to decide how StellarOS stores and branches things. Scri
 
 ## How it was measured
 
-- A throwaway VM on `pve-tc02`: Ubuntu 26.04.1, kernel 7.0.0-48, 2 CPUs, 4 GB RAM, PostgreSQL 18.7,
+- A throwaway VM: Ubuntu 26.04.1, kernel 7.0.0-48, 2 CPUs, 4 GB RAM, PostgreSQL 18.7,
   ZFS 2.4.1. Nothing was written to Terminus's disks or to any cluster storage except one downloaded
   Ubuntu image, removed afterwards.
 - **The 7 GB test disk was a file in memory, slowed to 15,000 operations and 400 MB per second**, like a
