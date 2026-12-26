@@ -5,6 +5,10 @@ What t3os does, read from its source: [pingdotgg/t3os](https://github.com/pingdo
 version 0.0.4, alpha, MIT licence). 153 files, 14,248 lines, mostly shell and Python. File paths below
 are inside that repo. Nothing was installed; this is a reading, not a test.
 
+**Read again at 0.0.6** ([`808d723`](https://github.com/pingdotgg/t3os/commit/808d723), 25 Dec 2026): 30 commits, mostly repairs
+of screens, setup and the doctor. The design below is the same. Screens are still X11 only. Agents now test web pages
+in a headless browser, not on the screen.
+
 ## In one paragraph
 
 t3os turns a spare PC into a machine that coding agents own. A USB stick installs Ubuntu Server 26.04
