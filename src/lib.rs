@@ -1,7 +1,7 @@
 //! Gives every agent run its own copy of a repo and its database.
 //!
-//! No service, and root only for [`doctor::fix`]: a program calls this library, or runs the `stelos` binary and reads JSON.
-//! State is one small file per workspace. It says where the workspace *should* be; [`Stelos::settle`] makes the
+//! No service, and root only for [`doctor::fix`]: a program calls this library, or runs the `stellaros` binary and reads JSON.
+//! State is one small file per workspace. It says where the workspace *should* be; [`Stellaros::settle`] makes the
 //! disk match. Every change is "write the state, then settle", so a crash at any point is finished by the next call.
 
 pub mod doctor;
@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_ROOT: &str = "/var/lib/stelos";
+pub const DEFAULT_ROOT: &str = "/var/lib/stellaros";
 const HOUR: u64 = 3600;
 const IDLE_LIMIT: u64 = 24 * HOUR;
 const TRASH_LIMIT: u64 = 14 * 24 * HOUR;
@@ -64,20 +64,31 @@ pub(crate) fn tied(cmd: &mut Command) -> &mut Command {
                 return Err(std::io::Error::last_os_error());
             }
             // We were killed before it was set.
-            if libc::getppid() == us { Ok(()) } else { Err(std::io::Error::from_raw_os_error(libc::ESRCH)) }
+            if libc::getppid() == us {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(libc::ESRCH))
+            }
         })
     }
 }
 /// Runs a program to its end. Its error output becomes our error.
 pub(crate) fn run(cmd: &mut Command) -> Result<String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
-    let out = tied(cmd).stdin(Stdio::null()).output().map_err(|e| Error(format!("cannot run {name}: {e}")))?;
+    let out = tied(cmd)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| Error(format!("cannot run {name}: {e}")))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
     }
     let text = String::from_utf8_lossy(&out.stderr);
     let tail: Vec<&str> = text.trim().lines().rev().take(6).collect();
-    err(format!("{name} failed ({}): {}", out.status, tail.into_iter().rev().collect::<Vec<_>>().join(" / ")))
+    err(format!(
+        "{name} failed ({}): {}",
+        out.status,
+        tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
+    ))
 }
 
 /// What a person sets up per project, in `<root>/projects/<name>.toml`.
@@ -187,22 +198,38 @@ struct Prepared {
     project: String,
 }
 
-pub struct Stelos {
+pub struct Stellaros {
     root: PathBuf,
 }
 
-impl Stelos {
+impl Stellaros {
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
-        let s = Stelos { root: root.into() };
+        let s = Stellaros { root: root.into() };
         // Postgres refuses to run as root, and nothing here needs it.
         if unsafe { libc::geteuid() } == 0 {
             return err("run this as the user the agents run as, not as root");
         }
         if fs_type(&s.trees())? != "btrfs" {
-            return err(format!("{} is not on btrfs. Run: stelos doctor", s.trees().display()));
+            return err(format!(
+                "{} is not on btrfs. Run: stellaros doctor",
+                s.trees().display()
+            ));
         }
-        for d in ["state", "projects", "sock", "trees/agents", "trees/trash", "trees/bases", "db/run", "db/trash", "db/seeds"] {
-            fs::DirBuilder::new().recursive(true).mode(0o700).create(s.root.join(d))?;
+        for d in [
+            "state",
+            "projects",
+            "sock",
+            "trees/agents",
+            "trees/trash",
+            "trees/bases",
+            "db/run",
+            "db/trash",
+            "db/seeds",
+        ] {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(s.root.join(d))?;
         }
         Ok(s)
     }
@@ -211,10 +238,14 @@ impl Stelos {
         self.root.join("trees")
     }
     fn tree(&self, id: &str, trash: bool) -> PathBuf {
-        self.root.join(if trash { "trees/trash" } else { "trees/agents" }).join(id)
+        self.root
+            .join(if trash { "trees/trash" } else { "trees/agents" })
+            .join(id)
     }
     fn db(&self, id: &str, trash: bool) -> PathBuf {
-        self.root.join(if trash { "db/trash" } else { "db/run" }).join(id)
+        self.root
+            .join(if trash { "db/trash" } else { "db/run" })
+            .join(id)
     }
     fn base(&self, id: &str) -> PathBuf {
         self.root.join("trees/bases").join(id)
@@ -237,7 +268,12 @@ impl Stelos {
     }
 
     pub fn project(&self, name: &str) -> Result<Project> {
-        if name.is_empty() || name.len() > 40 || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        if name.is_empty()
+            || name.len() > 40
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
             return err("a project name has only a-z, 0-9 and -");
         }
         let p = self.root.join("projects").join(format!("{name}.toml"));
@@ -251,15 +287,31 @@ impl Stelos {
         Ok(v)
     }
     /// A record that cannot be read, or that is not about what its name says, stops everything: we would act on the wrong files.
-    fn records<T: for<'a> Deserialize<'a>>(&self, prefix: &str, id: fn(&T) -> &String) -> Result<Vec<T>> {
+    fn records<T: for<'a> Deserialize<'a>>(
+        &self,
+        prefix: &str,
+        id: fn(&T) -> &String,
+    ) -> Result<Vec<T>> {
         let mut v = vec![];
         for e in fs::read_dir(self.root.join("state"))? {
             let p = e?.path();
-            let file = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let Some(name) = file.strip_prefix(prefix).and_then(|n| n.strip_suffix(".json")) else { continue };
+            let file = p
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let Some(name) = file
+                .strip_prefix(prefix)
+                .and_then(|n| n.strip_suffix(".json"))
+            else {
+                continue;
+            };
             let record: T = read(&p)?;
             if !is_id(name) || id(&record) != name {
-                return err(format!("{} is not the record its name says. Nothing was changed", p.display()));
+                return err(format!(
+                    "{} is not the record its name says. Nothing was changed",
+                    p.display()
+                ));
             }
             v.push(record);
         }
@@ -270,7 +322,9 @@ impl Stelos {
     }
     /// Finishes what was interrupted for this one, or says why it cannot. Never returns one that is on its way out.
     fn find(&self, which: impl Fn(&Workspace) -> bool) -> Result<Option<Workspace>> {
-        let Some(w) = self.workspaces()?.into_iter().find(which) else { return Ok(None) };
+        let Some(w) = self.workspaces()?.into_iter().find(which) else {
+            return Ok(None);
+        };
         self.settle(&w)?;
         Ok(Some(w).filter(|w| matches!(w.status, Status::Active | Status::Trash)))
     }
@@ -286,7 +340,13 @@ impl Stelos {
     /// If it is gone, the project's prepared copy is used.
     /// `attempt` makes this the only attempt: whatever an earlier one left running is ended, and from now on an earlier
     /// one that comes late is refused.
-    pub fn ensure(&self, project: &str, run_name: &str, from: Option<&str>, attempt: Option<u64>) -> Result<Ready> {
+    pub fn ensure(
+        &self,
+        project: &str,
+        run_name: &str,
+        from: Option<&str>,
+        attempt: Option<u64>,
+    ) -> Result<Ready> {
         if run_name.is_empty() || run_name.len() > 300 || run_name.chars().any(char::is_control) {
             return err("a run needs a name of 1 to 300 plain characters");
         }
@@ -295,11 +355,16 @@ impl Stelos {
         let found = self.find(|w| w.run == run_name)?;
         let created = found.is_none();
         let w = match found {
-            Some(w) if w.project != project => return err(format!("{run_name:?} belongs to project {}", w.project)),
+            Some(w) if w.project != project => {
+                return err(format!("{run_name:?} belongs to project {}", w.project));
+            }
             Some(mut w) => {
                 if let Some(n) = attempt {
                     if n < w.attempt {
-                        return err(format!("attempt {n} of {run_name:?} comes too late: attempt {} has the workspace", w.attempt));
+                        return err(format!(
+                            "attempt {n} of {run_name:?} comes too late: attempt {} has the workspace",
+                            w.attempt
+                        ));
                     }
                     // Asking again for the attempt that has it already ends nothing.
                     if n > w.attempt {
@@ -312,7 +377,11 @@ impl Stelos {
                 self.save(&w)?;
                 self.settle(&w)?;
                 if !self.tree(&w.id, false).is_dir() {
-                    return err(format!("the files of {} are gone from {}", w.id, self.tree(&w.id, false).display()));
+                    return err(format!(
+                        "the files of {} are gone from {}",
+                        w.id,
+                        self.tree(&w.id, false).display()
+                    ));
                 }
                 w
             }
@@ -327,30 +396,56 @@ impl Stelos {
         if let Some(d) = &w.database {
             let sock = self.sock(&w.id);
             pg::start(d, &self.db(&w.id, false), &sock)?;
-            env.insert("DATABASE_URL".into(), format!("postgresql://{}@/{}?host={}&port=5432", d.superuser, d.name, sock.display()));
+            env.insert(
+                "DATABASE_URL".into(),
+                format!(
+                    "postgresql://{}@/{}?host={}&port=5432",
+                    d.superuser,
+                    d.name,
+                    sock.display()
+                ),
+            );
         }
-        Ok(Ready { path: self.tree(&w.id, false), id: w.id, env, created })
+        Ok(Ready {
+            path: self.tree(&w.id, false),
+            id: w.id,
+            env,
+            created,
+        })
     }
 
     /// The prepared copies that new workspaces start from, if they fit the project's current settings.
     fn prepared(&self, project: &str, p: &Project) -> Result<(PathBuf, Option<PathBuf>)> {
-        let refresh = format!("Run: stelos refresh {project}");
+        let refresh = format!("Run: stellaros refresh {project}");
         let c: Current = read_or_default(&self.state(&format!("project-{project}")))?;
         let Some(tree) = c.repo.map(|id| self.base(&id)).filter(|t| t.is_dir()) else {
             return err(format!("{project} is not prepared yet. {refresh}"));
         };
         let data = match (&p.database, c.database) {
             (None, _) => None,
-            (Some(_), None) => return err(format!("the database of {project} is not prepared yet. {refresh}")),
+            (Some(_), None) => {
+                return err(format!(
+                    "the database of {project} is not prepared yet. {refresh}"
+                ));
+            }
             // Above all: never hand out an unmasked copy once a mask is asked for.
             (Some(d), Some(s)) if s.made_with != *d => {
-                return err(format!("the database settings of {project} changed since its copy was prepared. {refresh}"));
+                return err(format!(
+                    "the database settings of {project} changed since its copy was prepared. {refresh}"
+                ));
             }
             (Some(d), Some(s)) => {
                 pg::installed(d)?;
                 let seed = self.seed(&s.id);
-                if fs::read_to_string(seed.join("PG_VERSION")).unwrap_or_default().trim() != d.version.to_string() {
-                    return err(format!("the prepared database of {project} is gone from {}. {refresh}", seed.display()));
+                if fs::read_to_string(seed.join("PG_VERSION"))
+                    .unwrap_or_default()
+                    .trim()
+                    != d.version.to_string()
+                {
+                    return err(format!(
+                        "the prepared database of {project} is gone from {}. {refresh}",
+                        seed.display()
+                    ));
                 }
                 Some(seed)
             }
@@ -358,13 +453,23 @@ impl Stelos {
         Ok((tree, data))
     }
 
-    fn create(&self, project: &str, run_name: &str, p: &Project, from: Option<&str>) -> Result<Workspace> {
+    fn create(
+        &self,
+        project: &str,
+        run_name: &str,
+        p: &Project,
+        from: Option<&str>,
+    ) -> Result<Workspace> {
         for d in ["trees", "db"] {
             let free = free(&self.root.join(d))?;
             if free < MIN_FREE {
-                let trash = self.workspaces()?.iter().filter(|w| w.status == Status::Trash).count();
+                let trash = self
+                    .workspaces()?
+                    .iter()
+                    .filter(|w| w.status == Status::Trash)
+                    .count();
                 return err(format!(
-                    "only {:.0}% free in {}, so no new workspace. {trash} in the trash: see `stelos list`, then `stelos delete <id>`",
+                    "only {:.0}% free in {}, so no new workspace. {trash} in the trash: see `stellaros list`, then `stellaros delete <id>`",
                     free * 100.0,
                     self.root.join(d).display()
                 ));
@@ -379,10 +484,16 @@ impl Stelos {
                 let trash = o.status == Status::Trash;
                 let tree = self.tree(&o.id, trash);
                 if let Some(pid) = users(&o.id, &tree)?.first() {
-                    return err(format!("process {pid} still works in {}, so it cannot be copied", o.run));
+                    return err(format!(
+                        "process {pid} still works in {}, so it cannot be copied",
+                        o.run
+                    ));
                 }
                 if o.database != p.database {
-                    return err(format!("{} was made with other database settings than {project} has now", o.run));
+                    return err(format!(
+                        "{} was made with other database settings than {project} has now",
+                        o.run
+                    ));
                 }
                 (tree, o.database.as_ref().map(|_| self.db(&o.id, trash)))
             }
@@ -405,7 +516,7 @@ impl Stelos {
         let made = (|| {
             let to = self.tree(&w.id, false);
             snapshot(&tree, &to)?;
-            run(git(&to).args(["switch", "-q", "-c", &format!("stelos/{}", w.id)]))?;
+            run(git(&to).args(["switch", "-q", "-c", &format!("stellaros/{}", w.id)]))?;
             sync(&to)?;
             if let Some(data) = &data {
                 pg::stop(data)?;
@@ -450,7 +561,10 @@ impl Stelos {
             // Creating: the caller never got it, so there is no work in it.
             Status::Creating | Status::Deleting => {
                 pg::stop(&db)?;
-                self.forget(&format!("ws-{}", w.id), &[tree, tree_trash, db, db_trash, self.sock(&w.id)])?;
+                self.forget(
+                    &format!("ws-{}", w.id),
+                    &[tree, tree_trash, db, db_trash, self.sock(&w.id)],
+                )?;
             }
         }
         Ok(())
@@ -466,12 +580,22 @@ impl Stelos {
     }
     /// One workspace that cannot be cleaned up must not stop work on the others.
     fn settle_all(&self) -> Result<Vec<String>> {
-        Ok(self.workspaces()?.iter().filter_map(|w| self.settle(w).err().map(|e| format!("{}: {e}", w.id))).collect())
+        Ok(self
+            .workspaces()?
+            .iter()
+            .filter_map(|w| self.settle(w).err().map(|e| format!("{}: {e}", w.id)))
+            .collect())
     }
 
-    fn change(&self, name: &str, f: impl FnOnce(&mut Workspace) -> Result<()>) -> Result<Workspace> {
+    fn change(
+        &self,
+        name: &str,
+        f: impl FnOnce(&mut Workspace) -> Result<()>,
+    ) -> Result<Workspace> {
         let _lock = self.lock("all")?;
-        let Some(mut w) = self.named(name)? else { return err(format!("no workspace for {name:?}")) };
+        let Some(mut w) = self.named(name)? else {
+            return err(format!("no workspace for {name:?}"));
+        };
         f(&mut w)?;
         self.save(&w)?;
         self.settle(&w)?;
@@ -517,7 +641,10 @@ impl Stelos {
     pub fn delete(&self, run: &str) -> Result<Workspace> {
         self.change(run, |w| {
             if w.status != Status::Trash {
-                return err(format!("{} is not in the trash. First: stelos discard {}", w.id, w.id));
+                return err(format!(
+                    "{} is not in the trash. First: stellaros discard {}",
+                    w.id, w.id
+                ));
             }
             w.status = Status::Deleting;
             Ok(())
@@ -528,7 +655,12 @@ impl Stelos {
     /// In the trash for 14 days: gone. Call it about once an hour.
     /// What does not work is reported at the end and tried again next time.
     pub fn sweep(&self) -> Result<Vec<Workspace>> {
-        let mut problems: Vec<String> = self.forget_removed_projects().err().map(|e| e.to_string()).into_iter().collect();
+        let mut problems: Vec<String> = self
+            .forget_removed_projects()
+            .err()
+            .map(|e| e.to_string())
+            .into_iter()
+            .collect();
         let _lock = self.lock("all")?;
         problems.extend(self.settle_all()?);
         let mut changed = vec![];
@@ -538,7 +670,8 @@ impl Stelos {
             }
             let before = w.status;
             let done = (|| {
-                let busy = before == Status::Active && !users(&w.id, &self.tree(&w.id, false))?.is_empty();
+                let busy =
+                    before == Status::Active && !users(&w.id, &self.tree(&w.id, false))?.is_empty();
                 age(&mut w, now(), busy);
                 self.save(&w)?;
                 if w.status != before {
@@ -556,14 +689,21 @@ impl Stelos {
             }
         }
         problems.dedup();
-        if problems.is_empty() { Ok(changed) } else { err(problems.join("\n")) }
+        if problems.is_empty() {
+            Ok(changed)
+        } else {
+            err(problems.join("\n"))
+        }
     }
 
     /// Whoever deletes a project's file is done with it: its prepared copies go. Workspaces run out as usual.
     fn forget_removed_projects(&self) -> Result<()> {
         let mut names: Vec<String> = {
             let _lock = self.lock("all")?;
-            self.records("prepared-", |p: &Prepared| &p.id)?.into_iter().map(|p| p.project).collect()
+            self.records("prepared-", |p: &Prepared| &p.id)?
+                .into_iter()
+                .map(|p| p.project)
+                .collect()
         };
         names.sort();
         names.dedup();
@@ -591,9 +731,17 @@ impl Stelos {
         let problems = self.settle_all()?;
         let workspaces = self.workspaces()?;
         let prepared = self.records("prepared-", |p: &Prepared| &p.id)?;
-        let known = |id: &str| workspaces.iter().any(|w| w.id == id) || prepared.iter().any(|p| p.id == id);
+        let known =
+            |id: &str| workspaces.iter().any(|w| w.id == id) || prepared.iter().any(|p| p.id == id);
         let mut unknown = vec![];
-        for d in ["trees/agents", "trees/trash", "trees/bases", "db/run", "db/trash", "db/seeds"] {
+        for d in [
+            "trees/agents",
+            "trees/trash",
+            "trees/bases",
+            "db/run",
+            "db/trash",
+            "db/seeds",
+        ] {
             for e in fs::read_dir(self.root.join(d))? {
                 let e = e?;
                 // A refresh that was interrupted leaves <id>.raw; the next one removes it.
@@ -604,9 +752,17 @@ impl Stelos {
         }
         let mut free_percent = BTreeMap::new();
         for d in ["trees", "db"] {
-            free_percent.insert(self.root.join(d), (free(&self.root.join(d))? * 100.0) as u32);
+            free_percent.insert(
+                self.root.join(d),
+                (free(&self.root.join(d))? * 100.0) as u32,
+            );
         }
-        Ok(Overview { workspaces, unknown, problems, free_percent })
+        Ok(Overview {
+            workspaces,
+            unknown,
+            problems,
+            free_percent,
+        })
     }
 
     /// Prepares fresh copies that new workspaces start from. Slow; existing workspaces are not touched.
@@ -623,7 +779,13 @@ impl Stelos {
         let mut current: Current = read_or_default(&state)?;
         let new = || -> Result<String> {
             let id = new_id()?;
-            write(&self.state(&format!("prepared-{id}")), &Prepared { id: id.clone(), project: project.into() })?;
+            write(
+                &self.state(&format!("prepared-{id}")),
+                &Prepared {
+                    id: id.clone(),
+                    project: project.into(),
+                },
+            )?;
             Ok(id)
         };
         if repo {
@@ -634,7 +796,10 @@ impl Stelos {
         if let (true, Some(d)) = (database, &p.database) {
             let id = new()?;
             pg::prepare(d, &self.seed(&id), &self.sock(&id))?;
-            current.database = Some(Seed { id, made_with: d.clone() });
+            current.database = Some(Seed {
+                id,
+                made_with: d.clone(),
+            });
         }
         // Both or neither: new code must not meet the old database.
         write(&state, &current)
@@ -644,13 +809,19 @@ impl Stelos {
         let _lock = self.lock("all")?;
         let c: Current = read_or_default(&self.state(&format!("project-{project}")))?;
         for g in self.records("prepared-", |p: &Prepared| &p.id)? {
-            if g.project != project || c.repo.as_ref() == Some(&g.id) || c.database.as_ref().is_some_and(|s| s.id == g.id) {
+            if g.project != project
+                || c.repo.as_ref() == Some(&g.id)
+                || c.database.as_ref().is_some_and(|s| s.id == g.id)
+            {
                 continue;
             }
             let [seed, raw] = pg::parts(&self.seed(&g.id));
             pg::stop(&seed)?;
             pg::stop(&raw)?;
-            self.forget(&format!("prepared-{}", g.id), &[seed, raw, self.base(&g.id), self.sock(&g.id)])?;
+            self.forget(
+                &format!("prepared-{}", g.id),
+                &[seed, raw, self.base(&g.id), self.sock(&g.id)],
+            )?;
         }
         Ok(())
     }
@@ -658,8 +829,13 @@ impl Stelos {
 
 /// Always a fresh clone, so nothing from an earlier set-up survives in it.
 fn prepare_repo(p: &Project, to: &Path) -> Result<()> {
-    run(Command::new("btrfs").args(["-q", "subvolume", "create"]).arg(to))?;
-    run(Command::new("git").args(["clone", "-q", "--no-checkout", "--"]).arg(&p.repo).arg(to))?;
+    run(Command::new("btrfs")
+        .args(["-q", "subvolume", "create"])
+        .arg(to))?;
+    run(Command::new("git")
+        .args(["clone", "-q", "--no-checkout", "--"])
+        .arg(&p.repo)
+        .arg(to))?;
     run(git(to).args(["fetch", "-q", "origin", "--", &p.git_ref]))?;
     run(git(to).args(["checkout", "-q", "-f", "--detach", "FETCH_HEAD"]))?;
     if let Some(c) = &p.setup {
@@ -671,7 +847,11 @@ fn prepare_repo(p: &Project, to: &Path) -> Result<()> {
 fn age(w: &mut Workspace, now: u64, busy: bool) {
     let step = now.saturating_sub(w.counted).min(MAX_STEP);
     w.counted = now;
-    w.idle = if busy || (w.keep && w.status == Status::Active) { 0 } else { w.idle + step };
+    w.idle = if busy || (w.keep && w.status == Status::Active) {
+        0
+    } else {
+        w.idle + step
+    };
     let next = match w.status {
         Status::Active if w.idle >= IDLE_LIMIT => Status::Trash,
         Status::Trash if w.idle >= TRASH_LIMIT => Status::Deleting,
@@ -683,7 +863,9 @@ fn age(w: &mut Workspace, now: u64, busy: bool) {
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 fn new_id() -> Result<String> {
     let mut b = [0u8; 8];
@@ -694,7 +876,11 @@ fn read<T: for<'a> Deserialize<'a>>(p: &Path) -> Result<T> {
     serde_json::from_slice(&fs::read(p)?).map_err(|e| Error(format!("{}: {e}", p.display())))
 }
 fn read_or_default<T: for<'a> Deserialize<'a> + Default>(p: &Path) -> Result<T> {
-    if p.try_exists()? { read(p) } else { Ok(T::default()) }
+    if p.try_exists()? {
+        read(p)
+    } else {
+        Ok(T::default())
+    }
 }
 /// Either the old or the new content survives a power cut, never half of it.
 fn write<T: Serialize>(p: &Path, v: &T) -> Result<()> {
@@ -714,14 +900,25 @@ fn git(dir: &Path) -> Command {
     c
 }
 fn snapshot(from: &Path, to: &Path) -> Result<()> {
-    run(Command::new("btrfs").args(["-q", "subvolume", "snapshot"]).arg(from).arg(to)).map(drop)
+    run(Command::new("btrfs")
+        .args(["-q", "subvolume", "snapshot"])
+        .arg(from)
+        .arg(to))
+    .map(drop)
 }
 fn read_only(p: &Path, on: bool) -> Result<()> {
-    run(Command::new("btrfs").args(["property", "set", "-ts"]).arg(p).args(["ro", if on { "true" } else { "false" }])).map(drop)
+    run(Command::new("btrfs")
+        .args(["property", "set", "-ts"])
+        .arg(p)
+        .args(["ro", if on { "true" } else { "false" }]))
+    .map(drop)
 }
 /// Copies a stopped database folder. The files share their space until one side changes them.
 fn copy(from: &Path, to: &Path) -> Result<()> {
-    run(Command::new("cp").args(["-a", "--reflink=always"]).arg(from).arg(to))?;
+    run(Command::new("cp")
+        .args(["-a", "--reflink=always"])
+        .arg(from)
+        .arg(to))?;
     sync(to)
 }
 pub(crate) fn sync(p: &Path) -> Result<()> {
@@ -744,7 +941,11 @@ fn remove(p: &Path) -> Result<()> {
     let is_subvolume = ino == 256 && fs_type(p)? == "btrfs";
     if is_subvolume {
         read_only(p, false)?;
-        if run(Command::new("btrfs").args(["-q", "subvolume", "delete"]).arg(p)).is_ok() {
+        if run(Command::new("btrfs")
+            .args(["-q", "subvolume", "delete"])
+            .arg(p))
+        .is_ok()
+        {
             return Ok(());
         }
     }
@@ -756,15 +957,23 @@ pub(crate) fn fs_type(p: &Path) -> Result<String> {
     run(Command::new("stat").args(["-f", "-c", "%T"]).arg(p))
 }
 fn free(p: &Path) -> Result<f64> {
-    let out = run(Command::new("df").args(["-B1", "--output=avail,size"]).arg(p))?;
-    let n: Vec<f64> = out.lines().last().unwrap_or_default().split_whitespace().filter_map(|x| x.parse().ok()).collect();
+    let out = run(Command::new("df")
+        .args(["-B1", "--output=avail,size"])
+        .arg(p))?;
+    let n: Vec<f64> = out
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|x| x.parse().ok())
+        .collect();
     match n[..] {
         [avail, size] if size > 0.0 => Ok(avail / size),
         _ => err(format!("cannot read the free space of {}", p.display())),
     }
 }
 /// In the environment of every agent, and so of everything it starts.
-const MARK: &str = "STELOS_WORKSPACE";
+const MARK: &str = "STELLAROS_WORKSPACE";
 
 /// All but ourselves, with their folder in /proc.
 pub(crate) fn processes() -> Result<Vec<(i32, PathBuf)>> {
@@ -789,7 +998,13 @@ pub(crate) fn signal(pid: i32, signal: i32, still: impl Fn(&Path) -> bool) {
         }
         let fd = OwnedFd::from_raw_fd(fd);
         if still(&Path::new("/proc").join(pid.to_string())) {
-            libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0);
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                signal,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            );
         }
     }
 }
@@ -799,9 +1014,19 @@ fn is_marked(proc: &Path, id: &str) -> bool {
 }
 /// Processes that belong to this workspace's agent, or have their working folder in it.
 fn users(id: &str, tree: &Path) -> Result<Vec<i32>> {
-    let tree = if tree.try_exists()? { tree.canonicalize()? } else { tree.to_owned() };
-    let uses = |p: &Path| fs::read_link(p.join("cwd")).is_ok_and(|c| c.starts_with(&tree)) || is_marked(p, id);
-    Ok(processes()?.into_iter().filter(|(_, p)| uses(p)).map(|(pid, _)| pid).collect())
+    let tree = if tree.try_exists()? {
+        tree.canonicalize()?
+    } else {
+        tree.to_owned()
+    };
+    let uses = |p: &Path| {
+        fs::read_link(p.join("cwd")).is_ok_and(|c| c.starts_with(&tree)) || is_marked(p, id)
+    };
+    Ok(processes()?
+        .into_iter()
+        .filter(|(_, p)| uses(p))
+        .map(|(pid, _)| pid)
+        .collect())
 }
 /// Ends an agent and all it started. A person who only looks around in the folder is left alone.
 fn end_agents(id: &str) -> Result<()> {
@@ -813,7 +1038,15 @@ fn end_agents(id: &str) -> Result<()> {
         }
         if tenth == 0 || tenth >= 30 {
             for (pid, _) in agents {
-                signal(pid, if tenth == 0 { libc::SIGTERM } else { libc::SIGKILL }, |p| is_marked(p, id));
+                signal(
+                    pid,
+                    if tenth == 0 {
+                        libc::SIGTERM
+                    } else {
+                        libc::SIGKILL
+                    },
+                    |p| is_marked(p, id),
+                );
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -874,8 +1107,8 @@ mod tests {
     fn deletes_only_folders_named_by_an_id() {
         for p in [
             "/",
-            "/var/lib/stelos",
-            "/var/lib/stelos/trees/agents",
+            "/var/lib/stellaros",
+            "/var/lib/stellaros/trees/agents",
             "/x/..",
             "/x/0123456789abcde",
             "/x/0123456789abcdeg",

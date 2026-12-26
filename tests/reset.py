@@ -23,7 +23,7 @@ def step(n, last):
     op = [a.format(n) for a in OPS[n % len(OPS)]]
     if op[0] == "restore": st("discard", "work")
     json.dump(op, open(h + ".op", "w")); sh(f"rm -f {h}.done {h}.started; sync"); sh("echo 1 | sudo tee /proc/sys/kernel/sysrq")
-    subprocess.Popen(["sh", "-c", f"sleep 1; touch {h}.started; sync {h}.started; stelos {' '.join(op)}; echo $? > {h}.done; sync {h}.done"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(["sh", "-c", f"sleep 1; touch {h}.started; sync {h}.started; stellaros {' '.join(op)}; echo $? > {h}.done; sync {h}.done"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     wait = random.uniform(0, 3 if op[0] == "refresh" else 0.25)
     subprocess.Popen(["sudo", "sh", "-c", f"sleep {1 + wait}; echo b > /proc/sysrq-trigger"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
@@ -34,7 +34,7 @@ def drive(want, folder, ssh):
         except subprocess.TimeoutExpired: return None
     def up(old):
         for _ in range(60):
-            p = on("cat /proc/sys/kernel/random/boot_id; systemctl is-active stelos-storage", 15)
+            p = on("cat /proc/sys/kernel/random/boot_id; systemctl is-active stellaros-storage", 15)
             if p and p.returncode == 0 and p.stdout.split()[0] != old: return p.stdout.split()[0]
             time.sleep(2)
         sys.exit("the machine did not come back")

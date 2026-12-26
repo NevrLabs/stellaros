@@ -7,7 +7,7 @@ from common import BIN, CONF, LIVE, ROOT, SECRET, SHOP, check, live_project, rec
 live = live_project()
 
 # ---------------------------------------------------------------- the ordinary path
-p = st("ensure", "shop", "r0", ok=False); check("not prepared: says what to do", p.returncode and "stelos refresh shop" in p.stderr, p.stderr)
+p = st("ensure", "shop", "r0", ok=False); check("not prepared: says what to do", p.returncode and "stellaros refresh shop" in p.stderr, p.stderr)
 st("refresh", "shop")
 t = time.time(); a = st("ensure", "shop", "org/task-1/1"); first = time.time() - t
 t = time.time(); again = st("ensure", "shop", "org/task-1/1"); second = time.time() - t
@@ -17,7 +17,7 @@ b = st("ensure", "shop", "org/task-2/1"); A, B = a["path"], b["path"]; da, db = 
 check("repo, dependencies and database are there", open(A + "/a.ts").read() == "one\n" and open(A + "/node_modules/x").read() == "installed\n" and sql(da, "select count(*) from customer") == "20000")
 open(A + "/a.ts", "w").write("changed\n"); sql(da, "delete from customer where id > 5")
 check("one agent's changes reach neither the other nor the original", open(B + "/a.ts").read() == "one\n" and sql(db, "select count(*) from customer") == "20000" and sql(live, "select count(*) from customer") == "20000")
-check("each has a Git branch of its own", sh(f"git -C {A} branch --show-current") == "stelos/" + a["id"])
+check("each has a Git branch of its own", sh(f"git -C {A} branch --show-current") == "stellaros/" + a["id"])
 
 # ---------------------------------------------------------------- a copy cannot act on the world
 pid = open(f"{ROOT}/db/run/{a['id']}/postmaster.pid").readline().strip()
@@ -110,11 +110,11 @@ p = st("discard", "y", ok=False); check("a database server that cannot be looked
 seen = sql(u, "create temp table e(l text); copy e from program 'env'; select string_agg(l, ' ') from e"); check("the database server knows none of the caller's secrets", "PATH=" in seen and "leak" not in seen, seen)
 
 # ---------------------------------------------------------------- one attempt at a time
-stubborn = subprocess.Popen(["sh", "-c", 'trap "" TERM; while :; do sleep 0.2; done'], cwd="/", env={**os.environ, "STELOS_WORKSPACE": z["id"]}); person = subprocess.Popen(["sleep", "99"], cwd=z["path"])
+stubborn = subprocess.Popen(["sh", "-c", 'trap "" TERM; while :; do sleep 0.2; done'], cwd="/", env={**os.environ, "STELLAROS_WORKSPACE": z["id"]}); person = subprocess.Popen(["sleep", "99"], cwd=z["path"])
 st("ensure", "shop", "y"); check("asking again leaves a working agent alone", stubborn.poll() is None)
 check("nobody copies a workspace while somebody works in it", "still works" in st("ensure", "shop", "copy-of-y", "--from", "y", ok=False).stderr)
 st("ensure", "shop", "y", "--attempt", "2"); stubborn.wait(5); check("a new attempt ends the old one, but not a person who looks around", person.poll() is None); person.kill(); person.wait()
-second = subprocess.Popen(["sleep", "99"], cwd="/", env={**os.environ, "STELOS_WORKSPACE": z["id"]}); st("ensure", "shop", "y", "--attempt", "2"); check("the same attempt can ask again without ending itself", second.poll() is None)
+second = subprocess.Popen(["sleep", "99"], cwd="/", env={**os.environ, "STELLAROS_WORKSPACE": z["id"]}); st("ensure", "shop", "y", "--attempt", "2"); check("the same attempt can ask again without ending itself", second.poll() is None)
 p = st("ensure", "shop", "y", "--attempt", "1", ok=False)
 check("an old attempt that comes late is refused, and ends nothing", p.returncode and "too late" in p.stderr and second.poll() is None, p.stderr); second.kill(); second.wait()
 
@@ -130,7 +130,7 @@ while min(hits.get(o, 0) for o in OPS) < need:
     if i > need * 40: check("enough interruptions", False, hits)
     e = st("ensure", "shop", run); open(e["path"] + "/work", "w").write(str(i)); sh(f"sync -f {e['path']}"); sql(e["env"]["DATABASE_URL"], f"create table mark as select {i} as n")
     if op == "restore": st("discard", run)
-    t = time.time(); q = subprocess.Popen(["stelos", "--root", ROOT, *(a.format(run) for a in OPS[op])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    t = time.time(); q = subprocess.Popen(["stellaros", "--root", ROOT, *(a.format(run) for a in OPS[op])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try: q.wait(random.uniform(0, takes.get(op, 0.3))); takes[op] = time.time() - t
     except subprocess.TimeoutExpired:
         hits[op] = hits.get(op, 0) + 1

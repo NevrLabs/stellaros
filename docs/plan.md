@@ -1,6 +1,6 @@
 # StellarOS plan
 
-Status: proposal, 26 Dec 2026. The first piece of phase 1, [`stelos`](../README.md), exists; the rest is plan. Reviewed three times by a model
+Status: proposal, 26 Dec 2026. The first piece of phase 1, [`stellaros`](../README.md), exists; the rest is plan. Reviewed three times by a model
 from another family. Each round ended in "reject"; the findings are worked in, and the fixes from the last round
 were not reviewed again.
 Read with the [t3os study](t3os-study.md) and the [storage spike](storage-spike.md). Words in **bold**
@@ -73,7 +73,7 @@ and a grace period (24 hours to start), so a dropped connection or a restart nev
 **Nothing is deleted directly. It goes to the trash first:** the run's processes are stopped, and the whole
 branch becomes read-only and moves out of every agent's reach. That includes commits that were never
 pushed, stashes and ignored files, because it is the same folder, not a rescue made with Git. It costs only
-what the branch changed. `stelos restore <branch>` brings it back for 14 days. If moving it fails, the
+what the branch changed. `stellaros restore <branch>` brings it back for 14 days. If moving it fails, the
 branch stays where it is and the owner is told.
 
 **Nothing leaves the trash early on its own,** not even a merged branch: it can still hold an unpushed commit,
@@ -127,7 +127,7 @@ proposed docs or board changes stays with its run.
 **A merge can touch several things, and no undo covers them all.** Each step (push, migration, each docs
 page, each card) records its own result. If step three fails, the owner sees "two done, one failed", not a
 pretended rollback. If the machine dies between doing a step and recording it, the result is **unknown**.
-`stelosd` then looks at the target (is the commit there, does the project's migration table list it, has the
+`stellarosd` then looks at the target (is the commit there, does the project's migration table list it, has the
 page moved on?) and asks a person if that does not settle it. It never repeats an unknown step by itself,
 because running a migration twice can destroy data.
 
@@ -184,7 +184,7 @@ flowchart TB
   S[Stellarc<br/>who may do what, which run, which project]
   subgraph M[One StellarOS machine]
     D[Stellarc daemon<br/>claims runs, drives the harness]
-    R[Resource manager stelosd<br/>resources, branches, leases, disk budget]
+    R[Resource manager stellarosd<br/>resources, branches, leases, disk budget]
     E[Agent environments<br/>Ubuntu, one per run]
     N[Nomad<br/>services and previews]
     X[(XFS: databases, seeds, disks)]
@@ -225,7 +225,7 @@ sequenceDiagram
   participant P as Person or workflow
   participant S as Stellarc
   participant D as Stellarc daemon
-  participant R as stelosd
+  participant R as stellarosd
   participant A as Agent
   P->>S: start task 42 on project app
   D->>S: claim work
@@ -248,7 +248,7 @@ sequenceDiagram
   ([main.ts:124](https://github.com/NevrLabs/stellarc/blob/fabf9954/apps/stellarc-node/src/main.ts#L124)),
   starts the harness on the host, and runs `git` itself in the agent's folder to find pushes
   ([pushes.ts](https://github.com/NevrLabs/stellarc/blob/fabf9954/apps/stellarc-node/src/pushes.ts)).
-  On a StellarOS machine it must ask `stelosd` for the workspace, start the harness **inside** the
+  On a StellarOS machine it must ask `stellarosd` for the workspace, start the harness **inside** the
   environment, and collect pushes there too, returned as a short, size-limited list. Only changing the
   folder would not be isolation.
 - **`ensure` is safe to repeat.** The key is Stellarc's own: org, task, attempt, node. A retry after a crash
@@ -263,7 +263,7 @@ sequenceDiagram
   would mean sending every push through Stellarc.
 - **Reports made while offline** wait in a journal, which the daemon does not have yet (ADR 0015 lists it as
   not built).
-- **Local interface:** a Unix socket and the `stelos` command, with eight verbs: `ensure`, `list`,
+- **Local interface:** a Unix socket and the `stellaros` command, with eight verbs: `ensure`, `list`,
   `renew`, `keep`, `merge`, `discard`, `restore`, `status`. No network port.
 - **From outside,** the same verbs are Stellarc tools, checked by Stellarc. StellarOS registers as an app
   whose manifest asks for `workspace:create`, `workspace:read`, `workspace:merge` and
@@ -310,7 +310,7 @@ image safe. What it costs: the split is chosen at install. The volumes sit on LV
 grow later, but XFS can only grow.
 
 On a machine that already exists and has no room for a volume, a reserved image does the same job. For
-`stelosd` both are only a btrfs path and an XFS path.
+`stellarosd` both are only a btrfs path and an XFS path.
 
 Either way, never "one btrfs image per branch". That is slower (0.6 s against 8 ms) and is what breaks on a
 full disk.
@@ -338,7 +338,7 @@ Thresholds are settings; these are starting values.
 
 ### Crashes
 
-`stelosd` writes the intention to its journal (SQLite, system volume) before touching the disk, and
+`stellarosd` writes the intention to its journal (SQLite, system volume) before touching the disk, and
 finishes or undoes it at the next start. At start it compares the journal with what is really on disk.
 **Anything it does not recognise is reported, never deleted.**
 
@@ -349,7 +349,7 @@ separate, complete, unmasked and stricter to reach:
 
 - **Postgres:** its own `pg_basebackup`, straight from the live database, never through a seed.
 - **Files and repos:** from a read-only btrfs snapshot.
-- **The machine itself:** `stelosd`'s journal, the machine definition, and keys. The key that opens the
+- **The machine itself:** `stellarosd`'s journal, the machine definition, and keys. The key that opens the
   backups is kept somewhere else.
 
 All go off the machine, encrypted, with [rustic](https://rustic.cli.rs/). Castellan's `castellan-store` uses
@@ -380,7 +380,7 @@ the old file, the new file and the PC's file. Here nobody does that:
    meantime, start again from a new snapshot.
 2. Give the new system its own start entry with a limited number of tries, and its own kernel on the EFI
    partition. The old entry and kernel stay as they are.
-3. Restart into the new one. **Now** the 10 minutes begin: `stelosd` must be healthy, and a check **from outside
+3. Restart into the new one. **Now** the 10 minutes begin: `stellarosd` must be healthy, and a check **from outside
    the machine** must get in.
 4. Only then is it marked good. Otherwise the machine restarts, and once the tries are used up, the old system
    starts. That update is not tried again, and you are told.
@@ -398,7 +398,7 @@ once, outside them, and both systems use it:
 
 | Service | State kept outside |
 |---|---|
-| `stelosd` | Journal of resources and branches |
+| `stellarosd` | Journal of resources and branches |
 | Stellarc daemon | Machine token, claimed runs, reports not yet sent |
 | Nomad | Its whole data folder, for server and client |
 | NetBird or Tailscale, iroh, SSH | Keys, machine identity, and who may log in, so that a removed key stays removed |
@@ -420,7 +420,7 @@ System Manager's makers test it on Ubuntu 22.04 and later. It does not control t
 that is why whole copies of the system are needed.
 
 **What Ubuntu gives up against NixOS:** two machines installed months apart have different Ubuntu packages, and
-a change made by hand on the host stays until somebody notices. `stelos status` therefore lists what differs
+a change made by hand on the host stays until somebody notices. `stellaros status` therefore lists what differs
 from the bundle.
 
 ### What an environment costs
@@ -448,9 +448,9 @@ problem ("agents start servers with `nohup`").
 - **Deploy = the merged commit, built by Nix or as a container image, run as a Nomad job** with the
   project's real resources. **Preview = the same job with a workspace's branches.**
 - **A volume plugin connects the two.** When Nomad needs a volume, it runs our plugin, which asks
-  `stelosd`. A working prototype, for volumes only, is in the [spike](storage-spike.md#nomad-volume-plugin).
+  `stellarosd`. A working prototype, for volumes only, is in the [spike](storage-spike.md#nomad-volume-plugin).
 - **Agents never get a Nomad token.** Being able to submit any job is being root on the host. They ask
-  `stelosd`, which fills in one of a few fixed templates. The raw command driver is off and Nomad listens
+  `stellarosd`, which fills in one of a few fixed templates. The raw command driver is off and Nomad listens
   only on the machine itself.
 - **Every template gives the job its own network.** Nomad's default is the host's network, from which a job
   could reach Nomad itself. Our prototype used that default, so it tested volumes, not isolation.
@@ -518,7 +518,7 @@ every private address.
 
 | Access | What the agent can do | Who allows it |
 |---|---|---|
-| **`environment`** (default) | Everything inside its own Ubuntu, without prompts: `sudo`, `apt`, its own services. It can read other agents' work but not change it. The host's files, Nomad and `stelosd`'s data are kept from it | Whoever may start the run |
+| **`environment`** (default) | Everything inside its own Ubuntu, without prompts: `sudo`, `apt`, its own services. It can read other agents' work but not change it. The host's files, Nomad and `stellarosd`'s data are kept from it | Whoever may start the run |
 | **`host`** | Everything on the machine, like t3os. For setting up or repairing it | A person who administers the machine, in Stellarc, for this session only |
 
 **A session with host access has no walls.** It can read everything on the machine, other sessions' files and
@@ -532,9 +532,9 @@ the protection lies in when it is allowed and in what happens afterwards:
   them from working beside it; it does not hide their files.
 - **It is recorded off the machine first.** No approval or no confirmed record means no session. If Stellarc is
   down, there is none. **You** can still get in over SSH with your own key, which depends on none of this.
-- **The time limit takes back the permission, not the power.** When the session ends, or after two hours, `stelosd`
+- **The time limit takes back the permission, not the power.** When the session ends, or after two hours, `stellarosd`
   withdraws the grant and stops what it started. A root session could have left something behind that survives
-  this, and `stelos status` could have been changed too.
+  this, and `stellaros status` could have been changed too.
 - **Then the person who approved says whether they trust the result.** If yes, the paused agents go on. If no, or
   without an answer, `sensitive` work stays paused until the machine was reinstalled from a clean medium, its data
   restored and the logins that were on it replaced.
@@ -552,10 +552,10 @@ walls stop agents from breaking each other's work, not from seeing it.**
 
 | | Other agents on the machine |
 |---|---|
-| Who is running, on which task, repo and branch, and how far they are | Visible: `stelos who` |
+| Who is running, on which task, repo and branch, and how far they are | Visible: `stellaros who` |
 | Files of their workspace, uncommitted changes included | Visible live and read-only in `/agents/<name>/` |
-| What they changed | Visible: `stelos diff <name>` |
-| Their services: name, port, state, and shared log | Visible: `stelos who`, `stelos logs <name>` |
+| What they changed | Visible: `stellaros diff <name>` |
+| Their services: name, port, state, and shared log | Visible: `stellaros who`, `stellaros logs <name>` |
 | Changing their files, stopping their processes, using their services or database | Blocked |
 | Their logins, keys, home folder and raw logs | Hidden |
 | `sensitive` workspaces | Only that there is one. No name, person, project, progress, services or logs |
@@ -567,7 +567,7 @@ This holds for all agents on the machine, whatever their project. How it is made
 - **Sensitive workspaces live in another folder.** `/agents` only says how many there are.
 - **The three commands have no rights of their own.** They run in the environment of the agent that asks and read
   only what `/agents` shows it. There is no service to ask and no socket, so nothing that could give away more.
-- **`who` reads two things:** a list that `stelosd` writes (name, task, repo, branch), and a short status file in each
+- **`who` reads two things:** a list that `stellarosd` writes (name, task, repo, branch), and a short status file in each
   workspace, where the agent notes its progress and its services are listed. The first is a fact, the second is what
   the agent says. It works without the board.
 - **`diff` uses the other repo's files, never its settings or hooks**, because those can start programs.
@@ -575,13 +575,13 @@ This holds for all agents on the machine, whatever their project. How it is made
   folder, and agents must not switch that check off.
 - **`logs` shows a shared copy, not the raw log.** Raw logs stay in the environment. A helper there writes the copy to
   the workspace and first blanks every login it was given, provider keys included.
-- **Agents are told about it:** the machine note in every environment says to look at `stelos who` before starting
+- **Agents are told about it:** the machine note in every environment says to look at `stellaros who` before starting
   on a file. Seeing is not locking: two agents can still change the same file, each in its own copy, and meet at
   the merge.
 
 What to know about it:
 
-- **Anything in a workspace that is readable by all is readable by every agent**, a `.env` file too. So `stelosd`
+- **Anything in a workspace that is readable by all is readable by every agent**, a `.env` file too. So `stellarosd`
   puts logins outside the workspace and never into a Git address. A file with mode `0600` stays private.
 - **Blanking finds only logins that StellarOS handed out, written as they are.** A program that prints another
   secret, customer data, or a login in changed form still shows it. A service can be set to share no log.
@@ -590,7 +590,7 @@ What to know about it:
 - **Another agent's files and logs are information, not instructions.** The machine note says this too. It lowers
   the risk that one misled agent misleads the rest; it does not remove it.
 - **One gap:** a read-only view does not cover sockets and pipes. A program that opens one in the workspace to
-  everybody (mode `0666`) can be used by other agents. The usual mode is safe. `stelosd` warns about others.
+  everybody (mode `0666`) can be used by other agents. The usual mode is safe. `stellarosd` warns about others.
 
 ### What every environment gets
 
@@ -604,7 +604,7 @@ What to know about it:
 - **A second `/proc` and `/sys` of its own**, so that Docker works inside
   ([tested](storage-spike.md#ubuntu-environments)). Never the host's. **Experimental** until the walls are tested
   with it in phase 2: parts of `/sys` describe the host's kernel to every container.
-- **No control sockets**: not `stelosd`'s, Nomad's, systemd's or a container engine's.
+- **No control sockets**: not `stellarosd`'s, Nomad's, systemd's or a container engine's.
 - **Its own database server**, under its own user and without network. The agent owns the data but is not
   Postgres's superuser, who could run programs outside the environment.
 
@@ -636,7 +636,7 @@ flowchart LR
   end
   subgraph T2[Host, trusted]
     DA[Daemon]
-    SM[stelosd]
+    SM[stellarosd]
     NO[Nomad]
     AL[Audit log]
   end
@@ -662,7 +662,7 @@ flowchart LR
 |---|---|---|
 | 1 | Sign-in | Stellarc Auth |
 | 2 | Run, project, allowed resources, access | Machine's own token. Limited to this machine and org, can be revoked. No answer means no |
-| 3 | "Workspace for run 42" | Unix socket. The kernel tells `stelosd` who is calling; only the daemon and admins may. `host` access also needs a named person's approval |
+| 3 | "Workspace for run 42" | Unix socket. The kernel tells `stellarosd` who is calling; only the daemon and admins may. `host` access also needs a named person's approval |
 | 4 | Real data copied | Allowed for this run and this data class. Branch keeps the source's class |
 | 5 | Harness start | Fixed environment variables; never the machine's token |
 | 6 | Model and tool calls | Credential for this run only; every call checked and logged |
@@ -723,9 +723,9 @@ Each phase is useful alone and ends with checks that ran for real.
 
 ### 1. Branch a project (the smallest useful slice)
 
-**Built as one program and library, [`stelos`](../README.md), without `stelosd`.** Agents have no walls yet, so there is
+**Built as one program and library, [`stellaros`](../README.md), without `stellarosd`.** Agents have no walls yet, so there is
 nobody to keep out, and a service would only add something that can stop. State is one small file per workspace,
-written before the disk is touched; the next call finishes whatever was interrupted. `stelosd` comes in phase 2,
+written before the disk is touched; the next call finishes whatever was interrupted. `stellarosd` comes in phase 2,
 around the same library, when something must hold rights that agents do not have. Then we decide about SQLite.
 
 An ordinary Linux machine, best with one XFS volume **for the work**. The live database and the system are on other
@@ -733,20 +733,21 @@ storage, or the database is on another machine. Two kinds: **repo** and **Postgr
 trust as much as yourself: **there is no wall between agents yet.** No Nix bundle, Nomad, installer or screens.
 
 The owner asked on 26 Dec 2026 for it to be part of the Stellarc daemon from the start, with a doctor for the machine.
-So two things came earlier than planned: the daemon asks `stelos` for a task's workspace, and `stelos doctor` checks
+So two things came earlier than planned: the daemon asks `stellaros` for a task's workspace, and `stellaros doctor` checks
 the machine and sets it up. The daemon is TypeScript, so it calls the program; a Rust program can use the library.
 
 Checked in a throwaway VM with a simulated SSD, by [`e2e.py`](../tests/e2e.py) and [`stress.py`](../tests/stress.py):
 
-- [x] A workspace with a 60,000-file repo and a 1 GB Postgres is ready in under 3 seconds: 0.31 to 0.35 s.
+- [x] A workspace with a 60,000-file repo and a 1 GB Postgres is ready in under 3 seconds: 0.26 to 0.29 s.
 - [x] 100 refreshes in a row under write load all pass the check, and the books in every copy balance. A damaged index
       in the original is refused.
-- [ ] The check also fails for a plain copy and for a missing log file. Not tried: `stelos` has no way to make either.
+- [ ] The check also fails for a plain copy and for a missing log file. Not tried: `stellaros` has no way to make either.
 - [x] A made-up customer name that exists only in the live database is found nowhere in a masked seed, not
       even by searching its raw files.
-- [ ] Power is cut 50 times during create, merge, discard and trash. So far: killed half-way 24 times and the machine
-      reset 10 times, during create, discard and refresh. Nothing was lost. A reset is not a power cut: the disk
-      keeps its power.
+- [ ] Power is cut 50 times during create, merge, discard and trash. So far nothing was lost: `stellaros` was
+      killed half-way 25 times, 5 for each operation, and the machine was reset 38 times, 20 of them in the middle of
+      one ([`reset.py`](../tests/reset.py)). Those hit create, copy and refresh often, discard once and restore never.
+      A reset is not a power cut: the disk keeps its power.
 - [x] Unpushed commits, stashes and ignored files come back from the trash.
 - [x] The work volume is filled: a live database on its own volume keeps committing, and new branches are
       refused with a clear message.
@@ -763,7 +764,7 @@ Agent environments, on the same ordinary Linux machine, and the three changes in
 here on two agents can share a machine.
 
 Done when: two Stellarc runs work on one project at once, each using Docker and a browser, and with root inside, neither can change the other's work, or read
-its logins, the files of the host, `stelosd` or the LAN; an attempt that lost its lease cannot merge, and with Stellarc unreachable but the
+its logins, the files of the host, `stellarosd` or the LAN; an attempt that lost its lease cannot merge, and with Stellarc unreachable but the
 forge reachable its last push credential stops within the hour; a run survives
 Stellarc being away and reports afterwards; a run without a person's approval, or
 without a record off the machine, cannot get `host` access; other agents are paused while one has it; at its end the
@@ -771,11 +772,11 @@ grant is withdrawn, and `sensitive` work waits for the person's answer. Somebody
 get out of an environment, with the second `/proc` and `/sys` in place.
 
 Glass walls are done when, with two runs from **different projects** and one `sensitive` run:
-- [ ] Each ordinary run finds the other in `stelos who`, with task, progress and services, and sees an uncommitted
+- [ ] Each ordinary run finds the other in `stellaros who`, with task, progress and services, and sees an uncommitted
       change and a new log line within seconds.
 - [ ] A made-up login, given to one run and printed by its service, is found nowhere in what the other can read.
 - [ ] The others learn of the `sensitive` run only that it exists.
-- [ ] `stelos diff` on a repo full of traps starts nothing, and gives up on endless files and pipes.
+- [ ] `stellaros diff` on a repo full of traps starts nothing, and gives up on endless files and pipes.
 
 ### 3. The machine
 
@@ -829,7 +830,7 @@ Answered on 26 Dec 2026.
 You can overrule any of these.
 
 1. The resource manager comes before the operating system.
-2. Rust. First a program and library without a service; `stelosd` from phase 2 on.
+2. Rust. First a program and library without a service; `stellarosd` from phase 2 on.
 3. Databases on XFS, trees in btrfs. Provisional until the phase 1 comparison with ZFS.
 4. Live databases on their own volume, copied in full into seeds, never reflinked.
 5. Nothing is deleted directly; everything waits 14 days in the trash, unless a person deletes it sooner.
@@ -898,7 +899,7 @@ You can overrule any of these.
 | **Relay** | A server that passes encrypted traffic when two machines cannot connect directly |
 | **Reserved image** | An image file whose whole space is set aside in advance |
 | **Run** | One attempt of an agent at one task |
-| **`stelosd` / `stelos`** | The resource manager's service and its command. Working names |
+| **`stellarosd` / `stellaros`** | The resource manager's service and its command |
 | **Seed** | A stopped, checked and, if needed, masked copy of a database that agents' branches are made from |
 | **Subvolume** | A folder tree that btrfs can snapshot on its own |
 | **Trash** | Where discarded branches wait, read-only, for 14 days |

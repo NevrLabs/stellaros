@@ -1,27 +1,27 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
-use stelos::doctor::{self, Level};
-use stelos::{DEFAULT_ROOT, Error, Result, Status, Stelos};
+use stellaros::doctor::{self, Level};
+use stellaros::{DEFAULT_ROOT, Error, Result, Status, Stellaros};
 
-const HELP: &str = "stelos: every agent its own copy of a repo and its database
+const HELP: &str = "stellaros: every agent its own copy of a repo and its database
 
-  stelos doctor [--fix] [--user NAME] [--size GB] [--project PROJECT]...
-                                                    check this machine; with --fix (root), set it up
-  stelos refresh PROJECT [--repo | --database]      prepare fresh copies for new workspaces
-  stelos ensure PROJECT RUN [--from RUN] [--attempt N]
-                                                    the workspace of this run, made or restored if needed; prints JSON.
-                                                    --attempt ends what earlier attempts left running, and refuses
-                                                    them from now on
-  stelos renew RUN                                  still in use (unused for a day: to the trash)
-  stelos keep RUN [--off]                           never move it to the trash by itself
-  stelos discard RUN                                to the trash, for 14 days
-  stelos restore RUN                                back from the trash
-  stelos delete RUN                                 delete from the trash now, for good
-  stelos sweep                                      clean up what is due; call it about once an hour
-  stelos list                                       everything on this machine
+  stellaros doctor [--fix] [--user NAME] [--size GB] [--project PROJECT]...
+                                                       check this machine; with --fix (root), set it up
+  stellaros refresh PROJECT [--repo | --database]      prepare fresh copies for new workspaces
+  stellaros ensure PROJECT RUN [--from RUN] [--attempt N]
+                                                       the workspace of this run, made or restored if needed; prints JSON.
+                                                       --attempt ends what earlier attempts left running, and refuses
+                                                       them from now on
+  stellaros renew RUN                                  still in use (unused for a day: to the trash)
+  stellaros keep RUN [--off]                           never move it to the trash by itself
+  stellaros discard RUN                                to the trash, for 14 days
+  stellaros restore RUN                                back from the trash
+  stellaros delete RUN                                 delete from the trash now, for good
+  stellaros sweep                                      clean up what is due; call it about once an hour
+  stellaros list                                       everything on this machine
 
-RUN is any name you choose, or the workspace's ID. Options for all: --json, --root DIR (or STELOS_ROOT).
-Projects are described in /var/lib/stelos/projects/PROJECT.toml, see the README.";
+RUN is any name you choose, or the workspace's ID. Options for all: --json, --root DIR (or STELLAROS_ROOT).
+Projects are described in /var/lib/stellaros/projects/PROJECT.toml, see the README.";
 
 struct Args {
     words: Vec<String>,
@@ -30,13 +30,21 @@ struct Args {
 }
 impl Args {
     fn parse() -> Result<Self> {
-        let mut a = Args { words: vec![], flags: vec![], values: vec![] };
+        let mut a = Args {
+            words: vec![],
+            flags: vec![],
+            values: vec![],
+        };
         let mut it = std::env::args().skip(1);
         while let Some(x) = it.next() {
             match x.as_str() {
-                "--fix" | "--json" | "--off" | "--repo" | "--database" | "--help" => a.flags.push(x),
+                "--fix" | "--json" | "--off" | "--repo" | "--database" | "--help" => {
+                    a.flags.push(x)
+                }
                 "--user" | "--size" | "--from" | "--attempt" | "--project" | "--root" => {
-                    let v = it.next().ok_or_else(|| Error(format!("{x} needs a value")))?;
+                    let v = it
+                        .next()
+                        .ok_or_else(|| Error(format!("{x} needs a value")))?;
                     a.values.push((x, v));
                 }
                 "--" => a.words.extend(it.by_ref()),
@@ -50,7 +58,11 @@ impl Args {
         self.flags.iter().any(|x| x == f)
     }
     fn value(&self, f: &str) -> Option<&str> {
-        self.values.iter().rev().find(|(k, _)| k == f).map(|(_, v)| v.as_str())
+        self.values
+            .iter()
+            .rev()
+            .find(|(k, _)| k == f)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -58,7 +70,7 @@ fn main() -> ExitCode {
     match go() {
         Ok(good) => ExitCode::from(u8::from(!good)),
         Err(e) => {
-            eprintln!("stelos: {e}");
+            eprintln!("stellaros: {e}");
             ExitCode::FAILURE
         }
     }
@@ -79,16 +91,24 @@ fn go() -> Result<bool> {
     let root = a
         .value("--root")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("STELOS_ROOT").map(PathBuf::from))
+        .or_else(|| std::env::var_os("STELLAROS_ROOT").map(PathBuf::from))
         .unwrap_or_else(|| DEFAULT_ROOT.into());
-    let open = || Stelos::open(&root);
+    let open = || Stellaros::open(&root);
     match words[..] {
         ["doctor"] => run_doctor(&a, &root),
         ["mount"] => doctor::mount(&root).map(|()| true),
-        ["can-isolate"] => Ok(stelos::can_isolate()),
-        ["refresh", p] => open()?.refresh(p, !a.flag("--database"), !a.flag("--repo")).map(|()| true),
+        ["can-isolate"] => Ok(stellaros::can_isolate()),
+        ["refresh", p] => open()?
+            .refresh(p, !a.flag("--database"), !a.flag("--repo"))
+            .map(|()| true),
         ["ensure", p, run] => {
-            let attempt = a.value("--attempt").map(|n| n.parse().map_err(|_| Error("--attempt is a whole number".into()))).transpose()?;
+            let attempt = a
+                .value("--attempt")
+                .map(|n| {
+                    n.parse()
+                        .map_err(|_| Error("--attempt is a whole number".into()))
+                })
+                .transpose()?;
             json(&open()?.ensure(p, run, a.value("--from"), attempt)?)
         }
         ["renew", run] => json(&open()?.renew(run)?),
@@ -103,13 +123,28 @@ fn go() -> Result<bool> {
 }
 
 fn run_doctor(a: &Args, root: &std::path::Path) -> Result<bool> {
-    let user = a.value("--user").map(str::to_owned).or_else(|| std::env::var("SUDO_USER").ok()).map_or_else(doctor::me, Ok)?;
+    let user = a
+        .value("--user")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SUDO_USER").ok())
+        .map_or_else(doctor::me, Ok)?;
     let mut done = vec![];
     if a.flag("--fix") {
-        let size = a.value("--size").map(|s| s.parse().map_err(|_| Error("--size is a whole number of GB".into()))).transpose()?;
+        let size = a
+            .value("--size")
+            .map(|s| {
+                s.parse()
+                    .map_err(|_| Error("--size is a whole number of GB".into()))
+            })
+            .transpose()?;
         done = doctor::fix(root, &user, size)?;
     }
-    let projects: Vec<String> = a.values.iter().filter(|(k, _)| k == "--project").map(|(_, v)| v.clone()).collect();
+    let projects: Vec<String> = a
+        .values
+        .iter()
+        .filter(|(k, _)| k == "--project")
+        .map(|(_, v)| v.clone())
+        .collect();
     let checks = doctor::check(root, &user, &projects);
     let good = checks.iter().all(|c| c.level != Level::Fail);
     if a.flag("--json") {
@@ -130,11 +165,18 @@ fn run_doctor(a: &Args, root: &std::path::Path) -> Result<bool> {
             println!("{:<26} -> {x}", "");
         }
     }
-    println!("{}", if good { "\nReady for agents." } else { "\nNot ready yet: see FAIL above." });
+    println!(
+        "{}",
+        if good {
+            "\nReady for agents."
+        } else {
+            "\nNot ready yet: see FAIL above."
+        }
+    );
     Ok(good)
 }
 
-fn list(a: &Args, s: &Stelos) -> Result<bool> {
+fn list(a: &Args, s: &Stellaros) -> Result<bool> {
     let o = s.list()?;
     if a.flag("--json") {
         return json(&o);

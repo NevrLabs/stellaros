@@ -24,7 +24,11 @@ log_min_messages = warning
 fn bin(d: &Database, name: &str) -> Result<Command> {
     let p = PathBuf::from(format!("/usr/lib/postgresql/{}/bin", d.version)).join(name);
     if !p.exists() {
-        return err(format!("{} is missing. Install postgresql-{}", p.display(), d.version));
+        return err(format!(
+            "{} is missing. Install postgresql-{}",
+            p.display(),
+            d.version
+        ));
     }
     Ok(Command::new(p))
 }
@@ -34,7 +38,12 @@ pub fn installed(d: &Database) -> Result<()> {
 }
 /// Nothing from our own environment: no `PG*` that points somewhere else, and no secrets that a database user could read.
 fn clean(c: &mut Command, version: u32) {
-    c.env_clear().env("PATH", format!("/usr/lib/postgresql/{version}/bin:/usr/bin:/bin")).env("LC_ALL", "C.UTF-8");
+    c.env_clear()
+        .env(
+            "PATH",
+            format!("/usr/lib/postgresql/{version}/bin:/usr/bin:/bin"),
+        )
+        .env("LC_ALL", "C.UTF-8");
 }
 /// A program for a copy, never for the live database.
 fn local(d: &Database, name: &str) -> Result<Command> {
@@ -66,7 +75,11 @@ pub fn can_isolate() -> bool {
 }
 fn isolated(c: &mut Command) -> Result<String> {
     run(c).map_err(|e| {
-        let hint = if can_isolate() { "" } else { ". This machine does not let us cut off its network; run: stelos doctor" };
+        let hint = if can_isolate() {
+            ""
+        } else {
+            ". This machine does not let us cut off its network; run: stellaros doctor"
+        };
         Error(format!("{e}{hint}"))
     })
 }
@@ -81,14 +94,18 @@ fn servers(dir: &Path) -> Result<Vec<i32>> {
     let me = unsafe { libc::geteuid() };
     let mut v = vec![];
     for (pid, p) in processes()? {
-        let Some(name) = unless_gone(fs::read(p.join("comm")))? else { continue };
-        let Some(owner) = unless_gone(fs::metadata(&p))?.map(|m| m.uid()) else { continue };
+        let Some(name) = unless_gone(fs::read(p.join("comm")))? else {
+            continue;
+        };
+        let Some(owner) = unless_gone(fs::metadata(&p))?.map(|m| m.uid()) else {
+            continue;
+        };
         // The kernel shows a process of ours that hides itself as root's.
         if name != b"postgres\n" || (owner != me && owner != 0) {
             continue;
         }
-        let cwd =
-            unless_gone(fs::read_link(p.join("cwd"))).map_err(|e| Error(format!("cannot see where database server {pid} works: {e}")))?;
+        let cwd = unless_gone(fs::read_link(p.join("cwd")))
+            .map_err(|e| Error(format!("cannot see where database server {pid} works: {e}")))?;
         if cwd.is_some_and(|c| c == dir) {
             v.push(pid);
         }
@@ -98,7 +115,9 @@ fn servers(dir: &Path) -> Result<Vec<i32>> {
 fn unless_gone<T>(r: io::Result<T>) -> Result<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => {
+            Ok(None)
+        }
         Err(e) => Err(e.into()),
     }
 }
@@ -112,7 +131,10 @@ pub fn start(d: &Database, dir: &Path, sock: &Path) -> Result<()> {
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        return err(format!("the database server in {} does not answer", dir.display()));
+        return err(format!(
+            "the database server in {} does not answer",
+            dir.display()
+        ));
     }
     if sock.as_os_str().len() > 90 {
         return err(format!("{} is too long for a socket", sock.display()));
@@ -125,14 +147,25 @@ pub fn start(d: &Database, dir: &Path, sock: &Path) -> Result<()> {
     if pid.try_exists()? {
         fs::remove_file(pid)?;
     }
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(sock)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(sock)?;
     let log = dir.join("server.log");
     let mut c = local(d, "pg_ctl")?;
-    c.args(["start", "-s", "-w", "-t", "120", "-D"]).arg(dir).arg("-l").arg(&log).arg("-o").arg(format!("-k {}", sock.display()));
+    c.args(["start", "-s", "-w", "-t", "120", "-D"])
+        .arg(dir)
+        .arg("-l")
+        .arg(&log)
+        .arg("-o")
+        .arg(format!("-k {}", sock.display()));
     isolated(&mut c).map(drop).map_err(|e| {
         let text = fs::read_to_string(&log).unwrap_or_default();
         let tail: Vec<&str> = text.lines().rev().take(3).collect();
-        Error(format!("{e}; {}", tail.into_iter().rev().collect::<Vec<_>>().join(" / ")))
+        Error(format!(
+            "{e}; {}",
+            tail.into_iter().rev().collect::<Vec<_>>().join(" / ")
+        ))
     })
 }
 
@@ -145,15 +178,22 @@ pub fn stop(dir: &Path) -> Result<()> {
             return Ok(());
         }
         // Only the main process, and only if it is one of those. Without it the others end by themselves.
-        let main = fs::read_to_string(dir.join("postmaster.pid")).ok().and_then(|t| t.lines().next()?.trim().parse().ok());
+        let main = fs::read_to_string(dir.join("postmaster.pid"))
+            .ok()
+            .and_then(|t| t.lines().next()?.trim().parse().ok());
         if let Some(pid) = main.filter(|p| !asked && running.contains(p)) {
             let here = dir.canonicalize()?;
-            signal(pid, libc::SIGINT, |p| fs::read_link(p.join("cwd")).is_ok_and(|c| c == here));
+            signal(pid, libc::SIGINT, |p| {
+                fs::read_link(p.join("cwd")).is_ok_and(|c| c == here)
+            });
             asked = true;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    err(format!("the database server in {} does not stop", dir.display()))
+    err(format!(
+        "the database server in {} does not stop",
+        dir.display()
+    ))
 }
 
 /// The folders a refresh may leave behind if it is interrupted.
@@ -175,18 +215,25 @@ fn configure(dir: &Path) -> Result<()> {
 /// Copies the live database into `seed`: consistent, masked if asked for, checked and stopped.
 pub fn prepare(d: &Database, seed: &Path, sock: &Path) -> Result<()> {
     let [_, raw] = parts(seed);
-    let outside = run(bin(d, "psql")?
-        .args(["-XAtw", "-d", &d.source, "-c"])
-        .arg("select count(*) from pg_tablespace where spcname not in ('pg_default', 'pg_global')"))?;
+    let outside = run(bin(d, "psql")?.args(["-XAtw", "-d", &d.source, "-c"]).arg(
+        "select count(*) from pg_tablespace where spcname not in ('pg_default', 'pg_global')",
+    ))?;
     if outside != "0" {
-        return err("this server keeps data outside its own folder (tablespaces), which is not supported");
+        return err(
+            "this server keeps data outside its own folder (tablespaces), which is not supported",
+        );
     }
-    run(bin(d, "pg_basebackup")?.args(["-w", "-X", "stream", "-c", "fast", "-d", &d.source, "-D"]).arg(&raw))?;
+    run(bin(d, "pg_basebackup")?
+        .args(["-w", "-X", "stream", "-c", "fast", "-d", &d.source, "-D"])
+        .arg(&raw))?;
     run(bin(d, "pg_verifybackup")?.arg("-q").arg(&raw))?;
     configure(&raw)?;
     start(d, &raw, sock)?;
     let on = |mut c: Command| {
-        c.env("PGHOST", sock).env("PGPORT", "5432").env("PGUSER", &d.superuser).env("PGDATABASE", &d.name);
+        c.env("PGHOST", sock)
+            .env("PGPORT", "5432")
+            .env("PGUSER", &d.superuser)
+            .env("PGDATABASE", &d.name);
         c
     };
     if let Some(mask) = &d.mask {
@@ -196,12 +243,33 @@ pub fn prepare(d: &Database, seed: &Path, sock: &Path) -> Result<()> {
         isolated(&mut on(sh)).map_err(|e| Error(format!("mask: {e}")))?;
         // Old rows, other databases and logs stay in the copied files. So only the masked content moves on, into new ones.
         let new_sock = sock.join("new");
-        run(local(d, "initdb")?.args(["-U", "stelos", "-A", "trust", "-E", "UTF8", "--no-instructions", "-D"]).arg(seed))?;
+        run(local(d, "initdb")?
+            .args([
+                "-U",
+                "stellaros",
+                "-A",
+                "trust",
+                "-E",
+                "UTF8",
+                "--no-instructions",
+                "-D",
+            ])
+            .arg(seed))?;
         configure(seed)?;
         start(d, seed, &new_sock)?;
         let into = || -> Result<Command> {
             let mut c = local(d, "psql")?;
-            c.args(["-Xq", "-v", "ON_ERROR_STOP=1", "-U", "stelos", "-d", "template1", "-h"]).arg(&new_sock);
+            c.args([
+                "-Xq",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-U",
+                "stellaros",
+                "-d",
+                "template1",
+                "-h",
+            ])
+            .arg(&new_sock);
             Ok(c)
         };
         let mut roles = local(d, "pg_dumpall")?;
@@ -210,7 +278,9 @@ pub fn prepare(d: &Database, seed: &Path, sock: &Path) -> Result<()> {
         let mut data = local(d, "pg_dump")?;
         data.args(["--create", "--clean", "--if-exists"]);
         pipe(on(data), into()?)?;
-        run(on(local(d, "vacuumdb")?).args(["-q", "--analyze-only", "-h"]).arg(&new_sock))?;
+        run(on(local(d, "vacuumdb")?)
+            .args(["-q", "--analyze-only", "-h"])
+            .arg(&new_sock))?;
         stop(&raw)?;
         check(d, &new_sock)?;
         stop(seed)?;
@@ -225,15 +295,31 @@ pub fn prepare(d: &Database, seed: &Path, sock: &Path) -> Result<()> {
 
 /// Reads every table, and compares every B-tree index (the usual kind) with its table. Other kinds are not checked.
 fn check(d: &Database, sock: &Path) -> Result<()> {
-    run(local(d, "pg_amcheck")?.args(["--all", "--install-missing", "--heapallindexed", "-U", &d.superuser, "-h"]).arg(sock))
-        .map(drop)
-        .map_err(|e| Error(format!("the copy is damaged: {e}")))
+    run(local(d, "pg_amcheck")?
+        .args([
+            "--all",
+            "--install-missing",
+            "--heapallindexed",
+            "-U",
+            &d.superuser,
+            "-h",
+        ])
+        .arg(sock))
+    .map(drop)
+    .map_err(|e| Error(format!("the copy is damaged: {e}")))
 }
 
 fn pipe(mut from: Command, mut to: Command) -> Result<()> {
-    let mut a = tied(&mut from).stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
+    let mut a = tied(&mut from)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()?;
     let out = a.stdout.take().ok_or_else(|| Error("no output".into()))?;
-    let b = tied(&mut to).stdin(out).stdout(Stdio::null()).stderr(Stdio::piped()).output();
+    let b = tied(&mut to)
+        .stdin(out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
     // It still holds the reading end. With that open, an export whose import failed would wait for ever.
     drop(to);
     let a = a.wait()?;
@@ -242,5 +328,9 @@ fn pipe(mut from: Command, mut to: Command) -> Result<()> {
         return Ok(());
     }
     let text = String::from_utf8_lossy(&b.stderr);
-    err(format!("moving the masked data failed: export {a}, import {}: {}", b.status, text.lines().next().unwrap_or_default()))
+    err(format!(
+        "moving the masked data failed: export {a}, import {}: {}",
+        b.status,
+        text.lines().next().unwrap_or_default()
+    ))
 }

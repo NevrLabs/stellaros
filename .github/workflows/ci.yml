@@ -1,4 +1,4 @@
-name: stelos
+name: stellaros
 on:
   pull_request:
     paths: [src/**, tests/**, Cargo.*, rustfmt.toml, .github/workflows/ci.yml]
@@ -25,5 +25,5 @@ jobs:
       - name: Set this machine up with the doctor, then test for real
         run: |
           sudo touch /etc/stellaros-spike-disposable
-          sudo target/release/stelos doctor --fix --size 6
+          sudo target/release/stellaros doctor --fix --size 6
           python3 tests/e2e.py 5

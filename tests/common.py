@@ -1,7 +1,7 @@
-"""Shared by the tests. Run them as an ordinary user with sudo, only on a throwaway machine that `stelos doctor --fix` has set up."""
+"""Shared by the tests. Run them as an ordinary user with sudo, only on a throwaway machine that `stellaros doctor --fix` has set up."""
 import json, os, shutil, subprocess, sys
 
-ROOT = os.environ.get("STELOS_ROOT", "/var/lib/stelos")
+ROOT = os.environ.get("STELLAROS_ROOT", "/var/lib/stellaros")
 if not os.path.exists("/etc/stellaros-spike-disposable"): sys.exit("refused: not a throwaway machine")
 BIN = "/usr/lib/postgresql/18/bin/"
 SECRET = "Zaphod-Only-In-Production"
@@ -25,8 +25,8 @@ def sh(cmd, ok=True, **k):
 
 
 def st(*a, ok=True, **k):
-    p = sh(["stelos", "--root", ROOT, *a], ok=False, **k)
-    if ok and p.returncode: raise SystemExit(f"FAILED stelos {a}: {p.stderr}")
+    p = sh(["stellaros", "--root", ROOT, *a], ok=False, **k)
+    if ok and p.returncode: raise SystemExit(f"FAILED stellaros {a}: {p.stderr}")
     if not ok: return p
     return json.loads(p.stdout) if p.stdout.startswith(("{", "[")) else p.stdout
 
@@ -51,7 +51,7 @@ def record(name, **k):
 
 
 def live_project():
-    """A clean stelos, and a live database and repo of its own. Returns the address of the live database."""
+    """A clean stellaros, and a live database and repo of its own. Returns the address of the live database."""
     sh(f"{BIN}pg_ctl -D {LIVE}/pg -m immediate stop", ok=False)
     sh(f"for p in /proc/[0-9]*; do case $(readlink $p/cwd) in {ROOT}/*) kill -9 ${{p#/proc/}};; esac; done; sleep 0.5", ok=False)
     sh(f"sudo chattr -Rf -i {ROOT}/trees/agents; for t in {ROOT}/trees/*/*; do btrfs property set -ts $t ro false; btrfs -q subvolume delete $t; done", ok=False)

@@ -283,7 +283,7 @@ line, which only counts the processes A sees: 11. It checks nothing.)
 | Connect to a socket in B's workspace, mode `0755` | Refused |
 | **The same, mode `0666`** | **Works. This is a gap:** read-only does not cover sockets |
 
-**Seeing what B changed.** [`peer-diff.sh`](spike/peer-diff.sh) is a sketch of `stelos diff`. It runs as the viewer and
+**Seeing what B changed.** [`peer-diff.sh`](spike/peer-diff.sh) is a sketch of `stellaros diff`. It runs as the viewer and
 uses B's files and history, but not B's Git settings. Its self-check builds a repo whose settings start a program in
 seven ways. Plain `git status` there springs a trap. The sketch springs none, shows the changed and the new file,
 skips a file without read rights, and leaves the repo as it was ([output](spike/out/peer-diff.log)). This ran on one
