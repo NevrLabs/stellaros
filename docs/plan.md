@@ -6,6 +6,45 @@ were not reviewed again.
 Read with the [t3os study](t3os-study.md) and the [storage spike](storage-spike.md). Words in **bold**
 at first use are in the [glossary](#glossary).
 
+## Changed on 27 Dec 2026
+
+The owner drew the line between StellarOS and Stellarc differently. **Where the rest of this plan says otherwise, this
+section counts.** The parts about resources, branches and workspaces move to Stellarc together with their code.
+
+- **`stellaros` sets up a machine, then exits.** It is one small Rust program with a text interface, and plain commands
+  for scripts. It checks the machine, says which disks can be wiped and why, installs dependencies, and sets up storage,
+  screens and ways in. It has no service, manages no volumes, and does not know Stellarc.
+- **The Stellarc daemon manages copies** of repos and databases, and checks for itself that the machine has what it
+  needs.
+- **Two ways to use it, one program:** on an Ubuntu or Debian that is already there, and in the StellarOS image. The
+  first is built first, because the image uses the same setup.
+- **The image is Ubuntu, set up our way.** As in t3os, scripts on your own computer build the installer from the
+  official Ubuntu ISO. So nobody hands out a modified Ubuntu, which
+  [Canonical's policy](https://canonical.com/legal/intellectual-property-policy) allows only with approval. We say "based
+  on Ubuntu", not "flavour". t3os also publishes a layer of installed Ubuntu packages, to save time at the first start.
+  Whether that policy allows it is open; without it the first start downloads more.
+- **X11 and Wayland, side by side.** For agents that test apps, and for people who look in. See below.
+- **Rust, with [kache](https://github.com/kunobi-ninja/kache)** for our own builds, and on the machine for agents. Its
+  cache belongs on the same btrfs volume as the repos, because only then do its files share space with them.
+
+### Screens
+
+Ubuntu 26.04 has no GNOME on X11 any more, but Xorg and its other window managers are still there. t3os has X11 only.
+
+| | X11 | Wayland |
+|---|---|---|
+| Screen and windows | Xvnc, Openbox | labwc, made after Openbox |
+| Watch and take over | Xvnc itself | wayvnc |
+| Type, screenshot | xdotool, import | wtype, grim |
+| Apps of the other kind | none | X11 apps, through Xwayland |
+
+Tried on 27 Dec 2026 with Ubuntu's own packages, in a container without a graphics card. Both screens ran at once at
+1440x900; a terminal of each kind took typed text; an X11 app ran on the Wayland screen; both viewers answered. Memory:
+about 90 MB for X11, about 150 MB for Wayland with its X11 support.
+
+Not tried: browsers, a graphics card, the mouse, and one screen per agent. The first text ever typed on the Wayland
+screen lost its first letter; eight later tries did not.
+
 ## The recommendation in short
 
 1. **Build a resource manager first, an operating system second.** The part nobody else has is "give
@@ -840,7 +879,7 @@ You can overrule any of these.
 9. One org per machine.
 10. Stock dumbpipe first, our own iroh program later.
 11. Apache-2.0 for StellarOS's own code. (Stellarc's core uses FSL, which is not an open-source licence.) The
-    repo stays private until names of internal machines are out of `docs/`, its history included.
+    repo is public since 26 Dec 2026.
 
 ## Risks and what is not proven
 
