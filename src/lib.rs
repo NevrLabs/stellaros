@@ -301,9 +301,11 @@ impl Stelos {
                     if n < w.attempt {
                         return err(format!("attempt {n} of {run_name:?} comes too late: attempt {} has the workspace", w.attempt));
                     }
-                    w.attempt = n;
-                    self.save(&w)?;
-                    end_agents(&w.id)?;
+                    // Asking again for the attempt that has it already ends nothing.
+                    if n > w.attempt {
+                        end_agents(&w.id)?;
+                        w.attempt = n;
+                    }
                 }
                 // Asked for again after a long pause: back from the trash, with everything in it.
                 w.set(Status::Active);

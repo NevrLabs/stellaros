@@ -147,7 +147,8 @@ pub fn stop(dir: &Path) -> Result<()> {
         // Only the main process, and only if it is one of those. Without it the others end by themselves.
         let main = fs::read_to_string(dir.join("postmaster.pid")).ok().and_then(|t| t.lines().next()?.trim().parse().ok());
         if let Some(pid) = main.filter(|p| !asked && running.contains(p)) {
-            signal(pid, libc::SIGINT, |p| fs::read(p.join("comm")).is_ok_and(|c| c == b"postgres\n"));
+            let here = dir.canonicalize()?;
+            signal(pid, libc::SIGINT, |p| fs::read_link(p.join("cwd")).is_ok_and(|c| c == here));
             asked = true;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));

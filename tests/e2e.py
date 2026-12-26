@@ -114,7 +114,8 @@ stubborn = subprocess.Popen(["sh", "-c", 'trap "" TERM; while :; do sleep 0.2; d
 st("ensure", "shop", "y"); check("asking again leaves a working agent alone", stubborn.poll() is None)
 check("nobody copies a workspace while somebody works in it", "still works" in st("ensure", "shop", "copy-of-y", "--from", "y", ok=False).stderr)
 st("ensure", "shop", "y", "--attempt", "2"); stubborn.wait(5); check("a new attempt ends the old one, but not a person who looks around", person.poll() is None); person.kill(); person.wait()
-second = subprocess.Popen(["sleep", "99"], cwd="/", env={**os.environ, "STELOS_WORKSPACE": z["id"]}); p = st("ensure", "shop", "y", "--attempt", "1", ok=False)
+second = subprocess.Popen(["sleep", "99"], cwd="/", env={**os.environ, "STELOS_WORKSPACE": z["id"]}); st("ensure", "shop", "y", "--attempt", "2"); check("the same attempt can ask again without ending itself", second.poll() is None)
+p = st("ensure", "shop", "y", "--attempt", "1", ok=False)
 check("an old attempt that comes late is refused, and ends nothing", p.returncode and "too late" in p.stderr and second.poll() is None, p.stderr); second.kill(); second.wait()
 
 # ---------------------------------------------------------------- names from outside
