@@ -1,6 +1,6 @@
 # StellarOS plan
 
-Status: proposal, 26 Dec 2026. Research and plan only; no product code exists. Reviewed three times by a model
+Status: proposal, 26 Dec 2026. The first piece of phase 1, [`stelos`](../README.md), exists; the rest is plan. Reviewed three times by a model
 from another family. Each round ended in "reject"; the findings are worked in, and the fixes from the last round
 were not reviewed again.
 Read with the [t3os study](t3os-study.md) and the [storage spike](storage-spike.md). Words in **bold**
@@ -722,27 +722,39 @@ Each phase is useful alone and ends with checks that ran for real.
 
 ### 1. Branch a project (the smallest useful slice)
 
-`stelosd` and `stelos` in Rust, on an ordinary Linux machine with one XFS volume **for the work**. The live
-database and the system are on other storage, or the database is on another machine. Two kinds: **repo** and
-**Postgres**. Used by hand, or by agents you trust as much as yourself: **there is no wall between agents
-yet, and no Stellarc.** No Nix bundle, Nomad, installer or screens.
+**Built as one program and library, [`stelos`](../README.md), without `stelosd`.** Agents have no walls yet, so there is
+nobody to keep out, and a service would only add something that can stop. State is one small file per workspace,
+written before the disk is touched; the next call finishes whatever was interrupted. `stelosd` comes in phase 2,
+around the same library, when something must hold rights that agents do not have. Then we decide about SQLite.
 
-Done when:
-- [ ] A workspace with a 60,000-file repo and a 1 GB Postgres, from a seed, is ready in under 3 seconds.
-- [ ] 100 seed refreshes in a row under write load all pass the check. The same check **fails** for a plain
-      copy, for a missing log file and for a damaged index, which proves that it works.
-- [ ] A made-up customer name that exists only in the live database is found nowhere in a masked seed, not
+An ordinary Linux machine, best with one XFS volume **for the work**. The live database and the system are on other
+storage, or the database is on another machine. Two kinds: **repo** and **Postgres**. Used by hand, or by agents you
+trust as much as yourself: **there is no wall between agents yet.** No Nix bundle, Nomad, installer or screens.
+
+The owner asked on 26 Dec 2026 for it to be part of the Stellarc daemon from the start, with a doctor for the machine.
+So two things came earlier than planned: the daemon asks `stelos` for a task's workspace, and `stelos doctor` checks
+the machine and sets it up. The daemon is TypeScript, so it calls the program; a Rust program can use the library.
+
+Checked in a throwaway VM with a simulated SSD, by [`e2e.py`](../tests/e2e.py) and [`stress.py`](../tests/stress.py):
+
+- [x] A workspace with a 60,000-file repo and a 1 GB Postgres is ready in under 3 seconds: 0.31 to 0.35 s.
+- [x] 100 refreshes in a row under write load all pass the check, and the books in every copy balance. A damaged index
+      in the original is refused.
+- [ ] The check also fails for a plain copy and for a missing log file. Not tried: `stelos` has no way to make either.
+- [x] A made-up customer name that exists only in the live database is found nowhere in a masked seed, not
       even by searching its raw files.
-- [ ] A crash between a migration and its record ends as "unknown", not as a second run.
-- [ ] Power is cut 50 times during create, merge, discard and trash: no lost base, no lost work, and
-      everything left over is listed.
-- [ ] Unpushed commits, stashes and ignored files come back from the trash.
-- [ ] The work volume is filled: a live database on its own volume keeps committing, and new branches are
+- [ ] Power is cut 50 times during create, merge, discard and trash. So far: killed half-way 24 times and the machine
+      reset 10 times, during create, discard and refresh. Nothing was lost. A reset is not a power cut: the disk
+      keeps its power.
+- [x] Unpushed commits, stashes and ignored files come back from the trash.
+- [x] The work volume is filled: a live database on its own volume keeps committing, and new branches are
       refused with a clear message.
-- [ ] If an image is used instead of a btrfs volume: its space is still reserved after a restart and `fstrim`.
-      (`fstrim` alone is tested. The block on discard must be set again at every start.)
+- [x] The image's space is still reserved after a restart, and `fstrim` cannot give it away.
 - [ ] **XFS + btrfs is compared with ZFS on a real disk**, nearly full and after many branches, with several
       runs at once. If ZFS is as fast and simpler to run, we switch here, before anything depends on it.
+
+Not built: merging (code goes back with `git push`, database changes as a migration in it), so also "a crash between a
+migration and its record ends as unknown", and a limit per project.
 
 ### 2. Isolated runs, driven by Stellarc
 
@@ -816,7 +828,7 @@ Answered on 26 Dec 2026.
 You can overrule any of these.
 
 1. The resource manager comes before the operating system.
-2. One service (`stelosd`) in Rust. SQLite for its journal.
+2. Rust. First a program and library without a service; `stelosd` from phase 2 on.
 3. Databases on XFS, trees in btrfs. Provisional until the phase 1 comparison with ZFS.
 4. Live databases on their own volume, copied in full into seeds, never reflinked.
 5. Nothing is deleted directly; everything waits 14 days in the trash, unless a person deletes it sooner.
