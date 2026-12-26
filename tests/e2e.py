@@ -1,70 +1,10 @@
 #!/usr/bin/env python3
-"""End-to-end test. Run it as an ordinary user with sudo, only on a throwaway machine that `stelos doctor --fix` has set up.
-It makes its own live database and Git repo. usage: e2e.py [rounds of killing it half-way]"""
+"""End-to-end test, see common.py. usage: e2e.py [how often to kill each operation half-way]"""
 import json, os, random, shutil, signal, subprocess, sys, time
+import common
+from common import BIN, CONF, LIVE, ROOT, SECRET, SHOP, check, live_project, record, sh, sql, st
 
-ROOT = os.environ.get("STELOS_ROOT", "/var/lib/stelos")
-if not os.path.exists("/etc/stellaros-spike-disposable"): sys.exit("refused: not a throwaway machine")
-BIN = "/usr/lib/postgresql/18/bin/"
-SECRET = "Zaphod-Only-In-Production"
-checks = 0
-
-
-def sh(cmd, ok=True, **k):
-    p = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, **k)
-    if ok and p.returncode: raise SystemExit(f"FAILED {cmd}\n{p.stdout[-800:]}\n{p.stderr[-1500:]}")
-    return p.stdout.strip() if ok else p
-
-
-def st(*a, ok=True):
-    p = sh(["stelos", "--root", ROOT, *a], ok=False)
-    if ok and p.returncode: raise SystemExit(f"FAILED stelos {a}: {p.stderr}")
-    if not ok: return p
-    return json.loads(p.stdout) if p.stdout.startswith(("{", "[")) else p.stdout
-
-
-def check(what, good, detail=""):
-    global checks
-    checks += 1
-    print("ok  " if good else "FAIL", what, "" if good else detail, flush=True)
-    if not good: sys.exit(1)
-
-
-def sql(url, q, ok=True):
-    p = sh([BIN + "psql", "-XAt", "-d", url, "-c", q], ok=False)
-    if ok and p.returncode: raise SystemExit(f"FAILED {q}: {p.stderr}")
-    return p.stdout.strip() if ok else p
-
-
-def edit(name, **k):
-    p = f"{ROOT}/state/{name}.json"; d = json.load(open(p))
-    if not k: return d
-    d.update(k); json.dump(d, open(p, "w"))
-
-
-# ---------------------------------------------------------------- a live project
-LIVE = os.path.expanduser("~/live"); SRC = f"host={LIVE}/s port=5432 user=postgres dbname=postgres"
-sh(f"{BIN}pg_ctl -D {LIVE}/pg -m immediate stop", ok=False)
-for d in os.listdir(f"{ROOT}/state"):
-    if d.startswith("ws-"): st("discard", d[3:-5], ok=False); st("delete", d[3:-5], ok=False)
-for f in os.listdir(f"{ROOT}/state"):
-    if f.startswith("project-"): os.remove(f"{ROOT}/state/{f}")  # the next refresh removes what it named
-shutil.rmtree(LIVE, ignore_errors=True); os.makedirs(LIVE + "/s"); os.chdir(LIVE)
-sh(f"{BIN}initdb -D pg -U postgres -A trust")
-open("pg/postgresql.conf", "a").write(f"listen_addresses=''\nunix_socket_directories='{LIVE}/s'\narchive_mode=on\narchive_command='touch {LIVE}/ARCHIVED-BY-%f'\n")
-sh(f"{BIN}pg_ctl -D pg -w -l log start"); live = f"postgresql://postgres@/shop?host={LIVE}/s"
-sql(SRC, "create database shop"); sql(SRC, "create role app login password 'live-password'")
-sql(live, f"create table customer(id int primary key, name text); insert into customer select g, '{SECRET}-' || g from generate_series(1, 20000) g; grant select on customer to app")
-sh("git init -q -b main repo && cd repo && git config user.name t && git config user.email t@t && echo one > a.ts && echo node_modules > .gitignore && git add -A && git commit -qm one")
-CONF = f"{ROOT}/projects/shop.toml"
-conf = f"""repo = "{LIVE}/repo"
-setup = "mkdir -p node_modules && echo installed > node_modules/x"
-[database]
-version = 18
-source = "{SRC}"
-name = "shop"
-"""
-open(CONF, "w").write(conf)
+live = live_project()
 
 # ---------------------------------------------------------------- the ordinary path
 p = st("ensure", "shop", "r0", ok=False); check("not prepared: says what to do", p.returncode and "stelos refresh shop" in p.stderr, p.stderr)
@@ -102,15 +42,18 @@ check("a new attempt starts from the old one's files and data", os.path.exists(c
 open(c["path"] + "/untracked", "w").write("second"); check("and does not change them", open(A + "/untracked").read() == "new\n")
 
 # ---------------------------------------------------------------- time
-ws = "ws-" + b["id"]; sweep = f"{ROOT}/state/sweep.json"; st("sweep")
-def later(s): json.dump(int(time.time()) - s, open(sweep, "w")); return st("sweep")
+ws = "ws-" + b["id"]
+def later(s, ok=True):
+    for f in os.listdir(f"{ROOT}/state"):
+        if f.startswith("ws-") and f.endswith(".json"): record(f[:-5], counted=record(f[:-5])["counted"] - s)
+    return st("sweep", ok=ok)
 later(3601); r = f"{ROOT}/db/run/{b['id']}/postmaster.pid"; check("unused for an hour: its database server stops", not os.path.exists(r))
 st("ensure", "shop", "org/task-2/1"); check("and starts again when asked for, with its data", sql(db, "select count(*) from customer") == "20000")
-st("keep", a["id"]); later(23 * 3600); check("used a day ago: stays", edit(ws)["status"] == "active")
-st("renew", b["id"]); later(23 * 3600); check("renewed: the day starts again", edit(ws)["status"] == "active")
-w = subprocess.Popen(["sleep", "60"], cwd=B); later(5 * 86400); w.kill(); w.wait(); check("somebody works in it: stays", edit(ws)["status"] == "active")
-later(5 * 86400); check("unused for a day: trash. Marked to keep: stays", edit(ws)["status"] == "trash" and edit("ws-" + a["id"])["status"] == "active")
-later(5 * 365 * 86400); check("a clock that jumps five years does not empty the trash", edit(ws)["status"] == "trash")
+st("keep", a["id"]); later(23 * 3600); check("used a day ago: stays", record(ws)["status"] == "active")
+st("renew", b["id"]); later(23 * 3600); check("renewed: the day starts again", record(ws)["status"] == "active")
+w = subprocess.Popen(["sleep", "60"], cwd=B); later(5 * 86400); w.kill(); w.wait(); check("somebody works in it: stays", record(ws)["status"] == "active")
+later(5 * 86400); check("unused for a day: trash. Marked to keep: stays", record(ws)["status"] == "trash" and record("ws-" + a["id"])["status"] == "active")
+later(5 * 365 * 86400); check("a clock that jumps five years does not empty the trash", record(ws)["status"] == "trash")
 for _ in range(13): later(86400)
 check("after 14 days it is gone", not any(b["id"] in f for d in ("state", "trees/trash", "db/trash", "sock") for f in os.listdir(f"{ROOT}/{d}")))
 os.makedirs(f"{ROOT}/trees/agents/somebodys-folder", exist_ok=True); o = st("list", "--json"); st("sweep")
@@ -121,44 +64,78 @@ sh("cd repo && echo two > a.ts && git commit -qam two"); sql(live, "insert into 
 d = st("ensure", "shop", "after-refresh")
 check("new workspaces start from the refreshed copy, old ones stay", open(d["path"] + "/a.ts").read() == "two\n" and sql(d["env"]["DATABASE_URL"], "select count(*) from customer") == "20001" and sh(f"git -C {A} show HEAD:a.ts") == "changed")
 check("outdated prepared copies are gone", len(os.listdir(f"{ROOT}/trees/bases")) == 1 and len(os.listdir(f"{ROOT}/db/seeds")) == 1)
-good = open(CONF).read(); open(CONF, "w").write(good.replace("mkdir -p", "false &&")); p = st("refresh", "shop", ok=False); open(CONF, "w").write(good)
+open(CONF, "w").write(SHOP.replace("mkdir -p", "false &&")); p = st("refresh", "shop", ok=False); open(CONF, "w").write(SHOP)
 check("a failed refresh keeps the old copy", p.returncode and st("ensure", "shop", "after-failed")["path"] and len(os.listdir(f"{ROOT}/trees/bases")) == 1)
 
 # ---------------------------------------------------------------- mask
-open(CONF, "w").write(conf + f"""mask = "psql -v ON_ERROR_STOP=1 -c \\"update customer set name = 'masked'\\""\n"""); st("refresh", "shop", "--database"); m = st("ensure", "shop", "masked")
+open(CONF, "w").write(SHOP + f"""mask = "psql -v ON_ERROR_STOP=1 -c \\"update customer set name = 'masked'\\""\n"""); st("refresh", "shop", "--database"); m = st("ensure", "shop", "masked")
 check("masked: the agent sees the masked data, with its rights", sql(m["env"]["DATABASE_URL"], "select count(*), min(name), has_table_privilege('app', 'customer', 'select') from customer") == "20001|masked|t")
 sql(m["env"]["DATABASE_URL"], "checkpoint")
-files = lambda i: sh(f"grep -rlaF -e {SECRET} {ROOT}/db/run/{i} {ROOT}/db/seeds {ROOT}/sock", ok=False).stdout.split()
+def files(i):
+    p = sh(f"grep -rlaF -e {SECRET} {ROOT}/db/run/{i} {ROOT}/db/seeds {ROOT}/sock --devices=skip", ok=False)
+    if p.returncode > 1: check("the search itself works", False, p.stderr)
+    return p.stdout.split()
 check("the search does find the secret in an unmasked copy", any(f"db/run/{d['id']}/" in f for f in files(d["id"])))
 check("masked: the secret is in none of the raw files", not files(m["id"]), files(m["id"]))
 check("masked: no password travels along", sql(m["env"]["DATABASE_URL"], "select count(*) from pg_authid where rolpassword is not null") == "0")
-open(CONF, "w").write(conf + 'mask = "psql -c \'select broken\'"\n'); before = edit("project-shop"); p = st("refresh", "shop", "--database", ok=False)
-check("a failed mask: no new copy, the old one stays", p.returncode and "mask" in p.stderr and edit("project-shop") == before and len(os.listdir(f"{ROOT}/db/seeds")) == 1, p.stderr); open(CONF, "w").write(conf)
+sh("cd repo && echo three > a.ts && git commit -qam three"); open(CONF, "w").write(SHOP + 'mask = "psql -c \'select broken\'"\n'); before = record("project-shop"); p = st("refresh", "shop", ok=False)
+check("a failed mask: neither the new database nor the new code is used", p.returncode and "mask" in p.stderr and record("project-shop") == before and len(os.listdir(f"{ROOT}/db/seeds")) == len(os.listdir(f"{ROOT}/trees/bases")) == 1, p.stderr)
+p = st("ensure", "shop", "no-mask-yet", ok=False); check("a mask was asked for but is not in the copy: nobody gets that copy", p.returncode and "settings" in p.stderr, p.stderr)
+st("refresh", "shop", "--repo"); check("not after refreshing only the code either", st("ensure", "shop", "no-mask-yet", ok=False).returncode)
+check("nor through an older workspace", "settings" in st("ensure", "shop", "no-mask-yet", "--from", "after-refresh", ok=False).stderr)
+check("who already works goes on", st("ensure", "shop", "after-refresh")["id"] == d["id"]); open(CONF, "w").write(SHOP); st("refresh", "shop")
+
+# ---------------------------------------------------------------- things that go wrong
+x, y = st("ensure", "shop", "x"), st("ensure", "shop", "y"); st("discard", "x"); block = f"{ROOT}/db/trash/{y['id']}"; os.makedirs(block + "/in-the-way")
+p = later(86400, ok=False); one = record("ws-" + x["id"])["idle"]; q = st("sweep", ok=False); two = record("ws-" + x["id"])["idle"]
+check("a clean-up that keeps failing is reported, and counts no day twice", p.returncode and q.returncode and y["id"] in p.stderr and 86400 <= one <= two < 86460, (p.stderr, one, two))
+shutil.rmtree(block); st("sweep"); check("and is finished once it can be", os.path.exists(block) and not os.path.exists(y["path"]))
+y = st("ensure", "shop", "y"); record("ws-" + y["id"], status="creating"); sh(f"sudo chattr +i {y['path']}")
+bad = [st("ensure", "shop", "y", ok=False), st("restore", "y", ok=False), st("keep", y["id"], ok=False)]
+check("a workspace on its way out is never handed out or rescued", all(p.returncode for p in bad) and record("ws-" + y["id"])["status"] == "creating", bad)
+sh(f"sudo chattr -i {y['path']}"); z = st("ensure", "shop", "y"); check("once it is gone, a new one is made", z["created"] and z["id"] != y["id"] and open(z["path"] + "/a.ts").read() == "three\n")
+fake = f"{ROOT}/state/ws-0123456789abcdef.json"; shutil.copy(f"{ROOT}/state/ws-{z['id']}.json", fake); json.dump({**json.load(open(fake)), "status": "deleting"}, open(fake, "w"))
+p = st("list", ok=False); check("a record that is about another workspace stops everything and deletes nothing", p.returncode and "0123456789abcdef" in p.stderr and os.path.exists(z["path"] + "/a.ts"), p.stderr); os.remove(fake)
+u = z["env"]["DATABASE_URL"]; sql(u, "create table kept as select 1 as n"); f = f"{ROOT}/db/run/{z['id']}/postmaster.pid"; pid = open(f).readline().strip(); text = open(f).read()
+sh(f"kill -9 {pid}"); time.sleep(1); open(f, "w").write(text.replace(pid, str(os.getpid()), 1)); st("ensure", "shop", "y"); check("a process number that now belongs to somebody else is no database server", sql(u, "select n from kept") == "1")
+st("discard", "y"); st("ensure", "shop", "y", env={**os.environ, "STELLARC_NODE_TOKEN": "leak", "PGPORT": "1", "PGHOST": "/nowhere"})
+seen = sql(u, "create temp table e(l text); copy e from program 'env'; select string_agg(l, ' ') from e"); check("the database server knows none of the caller's secrets", "PATH=" in seen and "leak" not in seen, seen)
+
+# ---------------------------------------------------------------- one attempt at a time
+stubborn = subprocess.Popen(["sh", "-c", 'trap "" TERM; while :; do sleep 0.2; done'], cwd="/", env={**os.environ, "STELOS_WORKSPACE": z["id"]}); person = subprocess.Popen(["sleep", "99"], cwd=z["path"])
+st("ensure", "shop", "y"); check("asking again leaves a working agent alone", stubborn.poll() is None)
+check("nobody copies a workspace while somebody works in it", "still works" in st("ensure", "shop", "copy-of-y", "--from", "y", ok=False).stderr)
+st("ensure", "shop", "y", "--take-over"); stubborn.wait(5); check("a new attempt ends the old one, but not a person who looks around", person.poll() is None); person.kill(); person.wait()
 
 # ---------------------------------------------------------------- names from outside
 check("a run name is never a path", os.path.dirname(st("ensure", "shop", "../../../etc/x; rm -rf /")["path"]) == f"{ROOT}/trees/agents")
 check("strange project names are refused", all(st("ensure", n, "r", ok=False).returncode for n in ("../shop", "", "a/b", "Shop")))
 
 # ---------------------------------------------------------------- killed half-way
-rounds = int(sys.argv[1]) if len(sys.argv) > 1 else 40; random.seed(1); hit = 0
-for i in range(rounds):
-    run = f"kill-{i}"; e = st("ensure", "shop", run); open(e["path"] + "/work", "w").write(str(i)); sh(f"sync -f {e['path']}")
-    what = [("ensure", "shop", run + "-new"), ("discard", run), ("restore", run), ("refresh", "shop")][i % 4]
-    if what[0] == "restore": st("discard", run)
-    q = subprocess.Popen(["stelos", "--root", ROOT, *what], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    time.sleep(random.uniform(0, 2.5 if what[0] == "refresh" else 0.25))
-    if q.poll() is None: hit += 1; os.killpg(q.pid, signal.SIGKILL)
-    q.wait(); o = st("list", "--json"); w = [x for x in o["workspaces"] if x["run"] == run]
-    if o["unknown"] or o["problems"] or len(w) != 1 or any(x["status"] not in ("active", "trash") for x in o["workspaces"]): check(f"round {i} {what}", False, o)
-    if w[0]["status"] == "trash": st("restore", run)
-    e = st("ensure", "shop", run)
-    if open(e["path"] + "/work").read() != str(i) or sql(e["env"]["DATABASE_URL"], "select count(*) from customer") != "20001": check(f"round {i} {what}: work lost", False)
+need = int(sys.argv[1]) if len(sys.argv) > 1 else 5; random.seed(1); hits = {}; takes = {}; i = 0
+OPS = {"new": ["ensure", "shop", "{}-new"], "copy": ["ensure", "shop", "{}-new", "--from", "{}"], "discard": ["discard", "{}"], "restore": ["restore", "{}"], "refresh": ["refresh", "shop"]}
+while min(hits.get(o, 0) for o in OPS) < need:
+    i += 1; op = min(OPS, key=lambda o: hits.get(o, 0)); run = f"kill-{i}"
+    if i > need * 40: check("enough interruptions", False, hits)
+    e = st("ensure", "shop", run); open(e["path"] + "/work", "w").write(str(i)); sh(f"sync -f {e['path']}"); sql(e["env"]["DATABASE_URL"], f"create table mark as select {i} as n")
+    if op == "restore": st("discard", run)
+    t = time.time(); q = subprocess.Popen(["stelos", "--root", ROOT, *(a.format(run) for a in OPS[op])], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try: q.wait(random.uniform(0, takes.get(op, 0.3))); takes[op] = time.time() - t
+    except subprocess.TimeoutExpired:
+        hits[op] = hits.get(op, 0) + 1
+        os.kill(q.pid, signal.SIGKILL) if i % 2 else os.killpg(q.pid, signal.SIGKILL)  # it alone, or with all it started
+        q.wait()
+    o = st("list", "--json"); w = {x["run"]: x for x in o["workspaces"]}
+    if o["unknown"] or o["problems"] or run not in w or any(x["status"] not in ("active", "trash") for x in w.values()): check(f"round {i} {op}", False, o)
+    for r in [run] + [run + "-new"] * (op == "copy" and run + "-new" in w):
+        e = st("ensure", "shop", r)
+        if open(e["path"] + "/work").read() != str(i) or sql(e["env"]["DATABASE_URL"], "select n from mark") != str(i): check(f"round {i} {op}: work lost in {r}", False)
     for x in (run, run + "-new"): st("discard", x, ok=False); st("delete", x, ok=False)
 st("refresh", "shop"); o = st("list", "--json")
-check(f"killed half-way {hit} times in {rounds} rounds: nothing lost, nothing left over", not o["unknown"] and not o["problems"] and len(os.listdir(f"{ROOT}/trees/bases")) == 1 and len(os.listdir(f"{ROOT}/db/seeds")) == 1, o)
+check(f"killed half-way {hits}: nothing lost, nothing left over", not o["unknown"] and not o["problems"] and len(os.listdir(f"{ROOT}/trees/bases")) == 1 and len(os.listdir(f"{ROOT}/db/seeds")) == 1, o)
 for w in o["workspaces"]: st("discard", w["id"]); st("delete", w["id"])
 left = {d: os.listdir(f"{ROOT}/{d}") for d in ("trees/agents", "trees/trash", "db/run", "db/trash")}
 check("everything deleted: empty", not any(left.values()), left)
 os.remove(CONF); st("sweep")
-check("a removed project: its prepared copies go", not os.listdir(f"{ROOT}/trees/bases") and not os.listdir(f"{ROOT}/db/seeds")); open(CONF, "w").write(conf); st("refresh", "shop")
-sh(f"{BIN}pg_ctl -D pg -m fast stop"); print(f"{checks} checks passed")
+check("a removed project: its prepared copies go", not os.listdir(f"{ROOT}/trees/bases") and not os.listdir(f"{ROOT}/db/seeds")); open(CONF, "w").write(SHOP); st("refresh", "shop")
+sh(f"{BIN}pg_ctl -D pg -m fast stop"); print(f"{common.checks} checks passed")

@@ -1,9 +1,9 @@
 //! Checks a machine for agent work, and with `fix` sets it up. Checking changes nothing and needs no root.
 
-use crate::{Error, Result, err, free, fs_type, new_id, pg, run};
+use crate::{Error, Result, Stelos, err, free, fs_type, new_id, pg, run};
 use serde::Serialize;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -14,11 +14,10 @@ const UNIT: &str = "/etc/systemd/system/stelos-storage.service";
 const GB: u64 = 1 << 30;
 
 /// Kernel settings that agents run into at Ubuntu's defaults. Values already higher are left alone.
-const SETTINGS: [(&str, u64, &str); 4] = [
+const SETTINGS: [(&str, u64, &str); 3] = [
     ("fs.inotify.max_user_watches", 524_288, "dev servers and agents watch many files"),
     ("fs.inotify.max_user_instances", 1024, "every dev server and agent needs a few"),
     ("vm.max_map_count", 1_048_576, "browsers and databases side by side"),
-    ("kernel.panic", 10, "after a kernel crash, restart instead of hanging"),
 ];
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -76,15 +75,29 @@ fn home(user: &str) -> PathBuf {
     line.split(':').nth(5).unwrap_or("/nonexistent").into()
 }
 
-/// `user` is who the Stellarc daemon and its agents run as.
-pub fn check(root: &Path, user: &str) -> Vec<Check> {
+/// `user` is who the Stellarc daemon and its agents run as. `projects` must be ready for new workspaces, and so must
+/// those in the daemon's settings.
+pub fn check(root: &Path, user: &str, projects: &[String]) -> Vec<Check> {
     let mut v = vec![kernel(), tools()];
     v.extend(storage(root, user));
     v.push(isolation(user));
     v.push(postgres());
     v.push(settings());
     v.extend([memory(), clock(), awake(), updates(), browsers()]);
-    v.extend(daemon(root, user));
+    let (daemon, mut names) = daemon(user);
+    v.push(daemon);
+    names.extend_from_slice(projects);
+    names.sort();
+    names.dedup();
+    let s = Stelos { root: root.into() };
+    for n in names {
+        v.push(match s.project(&n).and_then(|p| s.prepared(&n, &p)) {
+            Ok(_) => ok("project", format!("{n} is ready")),
+            Err(e) => {
+                bad("project", Level::Fail, e.0, format!("describe it in {}/projects/{n}.toml, then: stelos refresh {n}", root.display()))
+            }
+        });
+    }
     v
 }
 
@@ -156,7 +169,8 @@ fn storage(root: &Path, user: &str) -> Vec<Check> {
     v.push(if space[0] >= 20 {
         ok("space", format!("{}% free", space[0]))
     } else {
-        bad("space", Level::Fail, format!("{}% free", space[0]), "no new workspaces below 20%. See: stelos list")
+        // Only a warning: the daemon must still start, because its sweep is what frees space.
+        bad("space", Level::Warn, format!("{}% free", space[0]), "no new workspaces below 20%. See: stelos list")
     });
     v
 }
@@ -164,6 +178,24 @@ fn storage(root: &Path, user: &str) -> Vec<Check> {
 /// A full disk under the image, or one disk clean-up inside it, must not be able to break it.
 fn image_check(root: &Path, l: &str) -> Check {
     let block = text(format!("/sys/block/{l}/queue/discard_max_bytes"));
+    let backing = text(format!("/sys/block/{l}/loop/backing_file"));
+    if Path::new(&backing) != image(root).canonicalize().unwrap_or_default() {
+        return bad(
+            "image",
+            Level::Fail,
+            format!("the workspaces are on {backing}, not on {}", image(root).display()),
+            "unmount it, then: sudo stelos mount",
+        );
+    }
+    // `cp` shares space by default, so a plain copy of the image undoes the reservation. Only root can look.
+    if is_root() && run(Command::new("filefrag").arg("-v").arg(image(root))).is_ok_and(|o| o.contains("shared")) {
+        return bad(
+            "image",
+            Level::Fail,
+            "a copy of it shares its space, so the space is no longer reserved",
+            format!("delete the other copy of {}", image(root).display()),
+        );
+    }
     let reserved = is_reserved(&image(root));
     match (reserved, block == "0") {
         (true, true) => ok("image", "space reserved, and protected from disk clean-up"),
@@ -312,29 +344,23 @@ fn browsers() -> Check {
     )
 }
 
-/// The Stellarc daemon's own settings.
-fn daemon(root: &Path, user: &str) -> Vec<Check> {
+/// The Stellarc daemon's own settings, and the projects they name.
+fn daemon(user: &str) -> (Check, Vec<String>) {
+    const NAME: &str = "stellarc daemon";
     let home = home(user);
-    let file = home.join(".config/stellarc/node.json");
+    let file = std::env::var_os("STELLARC_NODE_CONFIG").map_or_else(|| home.join(".config/stellarc/node.json"), PathBuf::from);
     let Ok(raw) = fs::read(&file) else {
-        return vec![bad(
-            "stellarc daemon",
-            Level::Warn,
-            format!("no {}", file.display()),
-            "set it up as in apps/stellarc-node/README.md in the Stellarc repo",
-        )];
+        let advice = "set it up as in apps/stellarc-node/README.md in the Stellarc repo";
+        return (bad(NAME, Level::Warn, format!("no {}", file.display()), advice), vec![]);
     };
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&raw) else {
-        return vec![bad("stellarc daemon", Level::Fail, format!("{} is not valid JSON", file.display()), "correct it")];
+        return (bad(NAME, Level::Fail, format!("{} is not valid JSON", file.display()), "correct it"), vec![]);
     };
+    let projects =
+        json["stelos"]["projects"].as_object().into_iter().flatten().filter_map(|(_, p)| p.as_str().map(str::to_owned)).collect();
     let open = fs::metadata(&file).is_ok_and(|m| m.permissions().mode() & 0o077 != 0);
     if json.get("token").is_some() && open {
-        return vec![bad(
-            "stellarc daemon",
-            Level::Fail,
-            "other users can read the machine's token",
-            format!("chmod 600 {}", file.display()),
-        )];
+        return (bad(NAME, Level::Fail, "other users can read the machine's token", format!("chmod 600 {}", file.display())), projects);
     }
     let mut missing = vec![];
     for (name, spec) in json["harnesses"].as_object().into_iter().flatten() {
@@ -351,24 +377,12 @@ fn daemon(root: &Path, user: &str) -> Vec<Check> {
             missing.push(format!("{name} ({command})"));
         }
     }
-    for p in json["stelos"]["projects"].as_object().into_iter().flatten().filter_map(|(_, p)| p.as_str()) {
-        if !root.join("projects").join(format!("{p}.toml")).exists() {
-            return vec![bad(
-                "stellarc daemon",
-                Level::Fail,
-                format!("node.json uses project {p}, which is not set up"),
-                format!("describe it in {}/projects/{p}.toml", root.display()),
-            )];
-        }
-        if !root.join("state").join(format!("project-{p}.json")).exists() {
-            return vec![bad("stellarc daemon", Level::Fail, format!("project {p} is not prepared"), format!("stelos refresh {p}"))];
-        }
-    }
-    vec![if missing.is_empty() {
-        ok("stellarc daemon", "configured, and its agents are installed")
+    let check = if missing.is_empty() {
+        ok(NAME, "configured, and its agents are installed")
     } else {
-        bad("stellarc daemon", Level::Warn, format!("not found: {}", missing.join(", ")), "install them, or take them out of node.json")
-    }]
+        bad(NAME, Level::Warn, format!("not found: {}", missing.join(", ")), "install them, or take them out of node.json")
+    };
+    (check, projects)
 }
 
 /// Sets up what [`check`] marks as fixable. Returns what was changed. Safe to repeat.
@@ -382,6 +396,9 @@ pub fn fix(root: &Path, user: &str, size_gb: Option<u64>) -> Result<Vec<String>>
     if !root.is_absolute() || root.components().count() < 3 || root.to_string_lossy().contains(char::is_whitespace) {
         return err("the folder must be an absolute path like /var/lib/stelos, without spaces");
     }
+    // One at a time: two would install and make the image over each other.
+    let lock = fs::File::create("/run/stelos-doctor.lock")?;
+    lock.lock()?;
     // ponytail: one storage folder per machine. A second one needs its own unit name.
     let unit = text(UNIT);
     if !unit.is_empty() && !unit.lines().any(|l| l == format!("RequiresMountsFor={}", root.display())) {
@@ -447,7 +464,7 @@ pub fn fix(root: &Path, user: &str, size_gb: Option<u64>) -> Result<Vec<String>>
             if d.ends_with("trees/db") {
                 continue;
             }
-            fs::create_dir(&d)?;
+            fs::DirBuilder::new().mode(0o700).create(&d)?;
         }
         // -h and stat without -L: never follow a link that the user may have put there.
         if run(Command::new("stat").args(["-c", "%U"]).arg(&d))? != user {
@@ -512,6 +529,10 @@ pub fn mount(root: &Path) -> Result<()> {
         return err("mounting needs root");
     }
     let (img, trees) = (image(root), root.join("trees"));
+    // Whoever can read the image can read every workspace in it.
+    if img.try_exists()? {
+        fs::set_permissions(&img, fs::Permissions::from_mode(0o600))?;
+    }
     let mounted = fs_type(&trees)? == "btrfs";
     let device = match loop_of(&trees) {
         Some(l) if mounted => format!("/dev/{l}"),

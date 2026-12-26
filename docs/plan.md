@@ -162,6 +162,7 @@ flowchart LR
    subscriptions and scheduled jobs. So it starts without any network, as its own user, with nothing of
    production mounted, and with our configuration. `postgresql.auto.conf` is emptied, because it would
    override ours.
+   (Built so far: no network and our configuration. Its own user and closed-off files come with phase 2.)
 3. **Mask** with the project's command, in quarantine.
 4. **Masked data goes into a new server folder**, made with `initdb`, with new roles, through export and
    import. Only that folder becomes the seed. A new database inside the copied server is not enough: the

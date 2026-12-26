@@ -5,8 +5,8 @@ picture. What exists so far is its first piece: **`stelos`**.
 
 ## stelos
 
-Gives every agent its own copy of a repo, dependencies installed, and its own copy of the database. A copy takes
-a fraction of a second and no extra space until it changes. `stelos doctor` checks a machine and sets it up for this.
+Gives every agent its own copy of a repo, dependencies installed, and its own copy of the database. Copies
+share all unchanged data, and making one took under half a second in our test machine. `stelos doctor` checks a machine and sets it up for this.
 
 One program, no service in the background. It is also a Rust library: `stelos::Stelos` does everything the commands do.
 The Stellarc daemon (`apps/stellarc-node`) calls the program and reads its JSON.
@@ -40,15 +40,24 @@ The live database is only read. `source` needs a role with `REPLICATION`.
 
 - **There is no wall between agents yet.** They run as one user and can reach each other's copies and whatever that
   user can. Use it for agents you trust as much as yourself.
-- **A copied database cannot reach the network**, so it cannot send, replicate or archive anything. An app that you
-  connect to it still can.
+- **A copied database has no network**, and its settings are replaced: it cannot replicate, archive or call out by
+  itself. It is not locked in: it runs as your user and sees your files. An app that you connect to it can still send
+  a real email.
+- **A mask is as good as you write it.** Its result goes into new files, so nothing of the original stays behind, but
+  nobody checks whether you forgot a column. Change the settings and new workspaces wait for the next `refresh`.
+  Change only the script behind them, and you must run `refresh` yourself.
+- **`doctor --fix` lets `stelos` cut programs off from the network**, which Ubuntu reserves for chosen programs. Every
+  user of the machine can then do that through `stelos`.
+- **Do not copy `trees.btrfs`** next to itself: `cp` shares the space, and it is no longer
+  reserved. Root's `doctor` notices.
 - **Not in here yet:** bringing changes back. Code goes back with `git push` as always. Database changes go back as a
   migration in that code.
 - **Done with a project?** Delete its `.toml`; the next sweep removes its prepared copies.
 - **Do your own backups.** The trash protects from mistakes, not from a broken disk.
-- **It counts as unused** when no process has its working folder in there. After an hour its database server stops,
-  after a day it goes to the trash, both when `stelos sweep` runs. The Stellarc daemon runs it every hour.
+- **It counts as unused** when nothing that the agent started is still running, and nobody has a shell in there. A dev
+  server that an agent leaves behind keeps its copy, until a new attempt (`ensure --take-over`) ends it. Unused for an hour: its database
+  server stops. For a day: it goes to the trash. `stelos sweep` does both; the Stellarc daemon runs it every hour.
 
 ### Tests
 
-`tests/e2e.py` and `tests/stress.py` run against real btrfs, XFS and Postgres, and only on a throwaway machine.
+`tests/e2e.py`, `stress.py` and `reset.py` run against real btrfs, XFS and Postgres, and only on a throwaway machine.

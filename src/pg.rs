@@ -1,7 +1,8 @@
 //! Postgres copies: one checked, stopped seed per refresh, and one small server per workspace.
-//! Every server here runs without network, so a copy cannot act on the outside world.
+//! Every server here, and every program that works on a copy, runs without network. It still runs as our user and sees
+//! our files: this stops a copy from sending, replicating or archiving, not a determined attacker.
 
-use crate::{Database, Error, Result, err, run, sync};
+use crate::{Database, Error, Result, err, processes, run, sync};
 use std::fs;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -28,6 +29,21 @@ fn bin(d: &Database, name: &str) -> Result<Command> {
     Ok(Command::new(p))
 }
 
+pub fn installed(d: &Database) -> Result<()> {
+    bin(d, "pg_ctl").map(drop)
+}
+/// Nothing from our own environment: no `PG*` that points somewhere else, and no secrets that a database user could read.
+fn clean(c: &mut Command, version: u32) {
+    c.env_clear().env("PATH", format!("/usr/lib/postgresql/{version}/bin:/usr/bin:/bin")).env("LC_ALL", "C.UTF-8");
+}
+/// A program for a copy, never for the live database.
+fn local(d: &Database, name: &str) -> Result<Command> {
+    let mut c = bin(d, name)?;
+    clean(&mut c, d.version);
+    no_network(&mut c);
+    Ok(c)
+}
+
 /// The program gets an empty network of its own. If the machine does not allow that, it does not start.
 fn no_network(c: &mut Command) -> &mut Command {
     let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
@@ -49,49 +65,67 @@ pub fn can_isolate() -> bool {
     run(no_network(&mut Command::new("true"))).is_ok()
 }
 fn isolated(c: &mut Command) -> Result<String> {
-    run(no_network(c)).map_err(|e| {
+    run(c).map_err(|e| {
         let hint = if can_isolate() { "" } else { ". This machine does not let us cut off its network; run: stelos doctor" };
         Error(format!("{e}{hint}"))
     })
 }
 
+/// Every process of a server works in its data folder. Safer than the number in postmaster.pid, which after a restart
+/// of the machine can belong to anything.
+fn is_running(dir: &Path) -> Result<bool> {
+    if !dir.try_exists()? {
+        return Ok(false);
+    }
+    let dir = dir.canonicalize()?;
+    let is_server = |p: &Path| {
+        fs::read_link(p.join("cwd")).is_ok_and(|c| c == dir) && fs::read_to_string(p.join("comm")).is_ok_and(|c| c.trim() == "postgres")
+    };
+    Ok(!processes(is_server)?.is_empty())
+}
+
 pub fn start(d: &Database, dir: &Path, sock: &Path) -> Result<()> {
-    if run(bin(d, "pg_ctl")?.args(["status", "-s", "-D"]).arg(dir)).is_ok() {
-        return Ok(());
+    if is_running(dir)? {
+        // Perhaps still starting, for a caller that was stopped half-way.
+        for _ in 0..600 {
+            if run(local(d, "pg_isready")?.arg("-q").arg("-h").arg(sock)).is_ok() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        return err(format!("the database server in {} does not answer", dir.display()));
     }
     if sock.as_os_str().len() > 90 {
         return err(format!("{} is too long for a socket", sock.display()));
     }
+    // Nobody works in there, so what a hard stop left behind is out of date.
+    if sock.try_exists()? {
+        fs::remove_dir_all(sock)?;
+    }
+    let pid = dir.join("postmaster.pid");
+    if pid.try_exists()? {
+        fs::remove_file(pid)?;
+    }
     fs::DirBuilder::new().recursive(true).mode(0o700).create(sock)?;
     let log = dir.join("server.log");
-    isolated(
-        bin(d, "pg_ctl")?
-            .args(["start", "-s", "-w", "-t", "120", "-D"])
-            .arg(dir)
-            .arg("-l")
-            .arg(&log)
-            .arg("-o")
-            .arg(format!("-k {}", sock.display())),
-    )
-    .map(drop)
-    .map_err(|e| {
+    let mut c = local(d, "pg_ctl")?;
+    c.args(["start", "-s", "-w", "-t", "120", "-D"]).arg(dir).arg("-l").arg(&log).arg("-o").arg(format!("-k {}", sock.display()));
+    isolated(&mut c).map(drop).map_err(|e| {
         let text = fs::read_to_string(&log).unwrap_or_default();
         let tail: Vec<&str> = text.lines().rev().take(3).collect();
         Error(format!("{e}; {}", tail.into_iter().rev().collect::<Vec<_>>().join(" / ")))
     })
 }
 
-pub fn stop(d: &Database, dir: &Path) -> Result<()> {
-    if run(bin(d, "pg_ctl")?.args(["status", "-s", "-D"]).arg(dir)).is_err() {
+/// Knows only the folder, which says which version it is.
+pub fn stop(dir: &Path) -> Result<()> {
+    if !is_running(dir)? {
         return Ok(());
     }
-    run(bin(d, "pg_ctl")?.args(["stop", "-s", "-w", "-m", "fast", "-D"]).arg(dir)).map(drop)
-}
-/// Stops a server knowing only its folder, which says which version it is.
-pub fn stop_dir(dir: &Path) -> Result<()> {
-    let version =
-        fs::read_to_string(dir.join("PG_VERSION"))?.trim().parse().map_err(|_| Error(format!("{}: strange PG_VERSION", dir.display())))?;
-    stop(&Database { version, source: String::new(), name: String::new(), superuser: String::new(), mask: None }, dir)
+    let version = fs::read_to_string(dir.join("PG_VERSION"))?;
+    let mut c = Command::new(format!("/usr/lib/postgresql/{}/bin/pg_ctl", version.trim()));
+    run(c.args(["stop", "-s", "-w", "-m", "fast", "-D"]).arg(dir))?;
+    if is_running(dir)? { err(format!("the database server in {} does not stop", dir.display())) } else { Ok(()) }
 }
 
 /// The folders a refresh may leave behind if it is interrupted.
@@ -123,47 +157,47 @@ pub fn prepare(d: &Database, seed: &Path, sock: &Path) -> Result<()> {
     run(bin(d, "pg_verifybackup")?.arg("-q").arg(&raw))?;
     configure(&raw)?;
     start(d, &raw, sock)?;
-    let on = |c: Command| {
-        let mut c = c;
-        c.env("PGHOST", sock).env("PGUSER", &d.superuser).env("PGDATABASE", &d.name);
+    let on = |mut c: Command| {
+        c.env("PGHOST", sock).env("PGPORT", "5432").env("PGUSER", &d.superuser).env("PGDATABASE", &d.name);
         c
     };
     if let Some(mask) = &d.mask {
         let mut sh = Command::new("sh");
-        sh.args(["-c", mask]).env("PATH", format!("/usr/lib/postgresql/{}/bin:/usr/bin:/bin", d.version));
+        clean(&mut sh, d.version);
+        no_network(sh.args(["-c", mask]));
         isolated(&mut on(sh)).map_err(|e| Error(format!("mask: {e}")))?;
         // Old rows, other databases and logs stay in the copied files. So only the masked content moves on, into new ones.
         let new_sock = sock.join("new");
-        run(bin(d, "initdb")?.args(["-U", "stelos", "-A", "trust", "-E", "UTF8", "--no-instructions", "-D"]).arg(seed))?;
+        run(local(d, "initdb")?.args(["-U", "stelos", "-A", "trust", "-E", "UTF8", "--no-instructions", "-D"]).arg(seed))?;
         configure(seed)?;
         start(d, seed, &new_sock)?;
         let into = || -> Result<Command> {
-            let mut c = bin(d, "psql")?;
+            let mut c = local(d, "psql")?;
             c.args(["-Xq", "-v", "ON_ERROR_STOP=1", "-U", "stelos", "-d", "template1", "-h"]).arg(&new_sock);
             Ok(c)
         };
-        let mut roles = bin(d, "pg_dumpall")?;
+        let mut roles = local(d, "pg_dumpall")?;
         roles.args(["--roles-only", "--no-role-passwords"]);
         pipe(&mut on(roles), &mut into()?)?;
-        let mut data = bin(d, "pg_dump")?;
+        let mut data = local(d, "pg_dump")?;
         data.args(["--create", "--clean", "--if-exists"]);
         pipe(&mut on(data), &mut into()?)?;
-        run(on(bin(d, "vacuumdb")?).args(["-q", "--analyze-only", "-h"]).arg(&new_sock))?;
-        stop(d, &raw)?;
+        run(on(local(d, "vacuumdb")?).args(["-q", "--analyze-only", "-h"]).arg(&new_sock))?;
+        stop(&raw)?;
         check(d, &new_sock)?;
-        stop(d, seed)?;
+        stop(seed)?;
         fs::remove_dir_all(&raw)?;
     } else {
         check(d, sock)?;
-        stop(d, &raw)?;
+        stop(&raw)?;
         fs::rename(&raw, seed)?;
     }
     sync(seed)
 }
 
-/// Reads every table and compares every index with its table.
+/// Reads every table, and compares every B-tree index (the usual kind) with its table. Other kinds are not checked.
 fn check(d: &Database, sock: &Path) -> Result<()> {
-    run(bin(d, "pg_amcheck")?.args(["--all", "--install-missing", "--heapallindexed", "-U", &d.superuser, "-h"]).arg(sock))
+    run(local(d, "pg_amcheck")?.args(["--all", "--install-missing", "--heapallindexed", "-U", &d.superuser, "-h"]).arg(sock))
         .map(drop)
         .map_err(|e| Error(format!("the copy is damaged: {e}")))
 }

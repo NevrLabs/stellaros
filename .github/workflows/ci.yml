@@ -26,4 +26,4 @@ jobs:
         run: |
           sudo touch /etc/stellaros-spike-disposable
           sudo target/release/stelos doctor --fix --size 6
-          python3 tests/e2e.py 40
+          python3 tests/e2e.py 5
