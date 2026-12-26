@@ -127,6 +127,10 @@ fn loop_device() -> Option<String> {
         .filter(|s| s.starts_with("loop"))
         .map(|s| s.split('[').next().unwrap_or(s).to_owned())
 }
+/// The kernel names the file itself, also when a folder on the way is a link.
+fn is_ours(l: &str) -> bool {
+    fs::canonicalize(IMAGE).is_ok_and(|i| i == backing(l))
+}
 fn backing(l: &str) -> PathBuf {
     text(format!("/sys/block/{l}/loop/backing_file")).into()
 }
@@ -237,12 +241,11 @@ fn storage(user: &str) -> Vec<Check> {
 /// A full disk under the image, or one disk clean-up inside it, must not be able to break it.
 fn image_check(l: &str) -> Check {
     let block = text(format!("/sys/block/{l}/queue/discard_max_bytes"));
-    let backing = backing(l);
-    if backing != Path::new(IMAGE) {
+    if !is_ours(l) {
         return bad(
             "image",
             Level::Warn,
-            format!("{AGENTS} is on {}, not on {IMAGE}", backing.display()),
+            format!("{AGENTS} is on {}, not on {IMAGE}", backing(l).display()),
             "not set up by stellaros, so not checked further",
         );
     }
@@ -528,7 +531,7 @@ pub fn mount() -> Result<()> {
     }
     // Whoever can read the image can read everything in it.
     fs::set_permissions(IMAGE, fs::Permissions::from_mode(0o600))?;
-    let on = loop_device().filter(|l| backing(l) == Path::new(IMAGE));
+    let on = loop_device().filter(|l| is_ours(l));
     let already = on.is_some();
     let device = match on {
         Some(l) => format!("/dev/{l}"),

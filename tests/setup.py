@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Sets this machine up for real and breaks it in the ways that matter. Only on a throwaway machine, as a user with sudo."""
-import json, os, subprocess, sys
+import json, os, shlex, subprocess, sys
 
 if not os.path.exists("/etc/stellaros-disposable"): sys.exit("refused: not a throwaway machine")
-BIN = os.path.abspath(sys.argv[1]); AGENTS = "/srv/agents"; IMAGE = "/var/lib/stellaros/agents.btrfs"
+BIN = shlex.quote(os.path.abspath(sys.argv[1])); AGENTS = "/srv/agents"; IMAGE = "/var/lib/stellaros/agents.btrfs"
 
 
 def sh(cmd, ok=True):
@@ -20,6 +20,8 @@ def check(what, good, p):
 def level(name): return {c["name"]: c["level"] for c in json.loads(sh(f"sudo {BIN} check --json", ok=False).stdout)["checks"]}.get(name)
 setup = lambda *a: sh(f"sudo {BIN} setup {' '.join(a)}", ok=False)
 
+# as on a machine that keeps such files on another disk
+sh("sudo mkdir -p /var/elsewhere && sudo ln -sfn /var/elsewhere /var/lib/stellaros")
 p = sh(f"{BIN} check", ok=False); check("a bare machine is not ready, and says what to do", p.returncode and "setup --size" in p.stdout, p)
 p = sh(f"{BIN} setup --size 2", ok=False); check("setup needs root", p.returncode and "needs root" in p.stderr, p)
 p = setup("--size", "2", "--user", "root"); check("agents never run as root", p.returncode and "not root" in p.stderr, p)
