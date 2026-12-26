@@ -15,7 +15,8 @@ Measured on 26 Dec 2026 to decide how StellarOS stores and branches things. Scri
 | Space accounting? | btrfs simple quotas count what a branch adds. XFS quotas count shared data in full |
 | What does "disk full" do? | Plain XFS, btrfs and ZFS stay mounted and are writable once space is freed. Postgres was restarted by the test. **A normal image goes read-only**, and so does a reserved image that was ever reflinked |
 | How does space come back? | By itself within a minute, or at once with `fstrim`. A reserved image keeps its space on purpose |
-| Which one? | **XFS, with databases directly on it and one reserved btrfs image for trees**, provisionally. The numbers do not rule out ZFS |
+| Which one? | **XFS for databases, btrfs next to it for trees**, provisionally. The numbers do not rule out ZFS |
+| Inside XFS or next to it? | **Next to it.** About equal for most file work, but small safe writes are 1.6 times as fast, and a disk clean-up cannot break it. [Numbers](#next-to-xfs-or-inside-it) |
 
 ## How it was measured
 
@@ -110,7 +111,7 @@ flush costs 1 ms. "After" means while one branch exists, so changed data must go
   ZFS, btrfs and nested btrfs did not slow down. With a branch present, ZFS and XFS overlap.
 - So the XFS lead holds only for a database whose files are **not** shared. The plan keeps live databases
   that way.
-- The nested rows used a growing image, not the reserved one that is recommended.
+- The nested rows used a growing image, not a reserved one.
 
 ## Pieces
 
@@ -177,11 +178,90 @@ Three rules follow:
 1. **Reserve the image's space** with `fallocate`, and format with `mkfs.btrfs -K` so that formatting does
    not give it back.
 2. **Block discard on the loop device itself** (`discard_max_bytes` set to 0). The mount option `nodiscard`
-   alone is not enough: `fstrim`, which Ubuntu runs weekly, ignores it and would punch the space out again.
+   alone is not enough: `fstrim`, which Ubuntu runs weekly, ignores it. **Tested:** one `fstrim` shrank the
+   reserved image from 5,121 to 513 MB. With discard blocked, `fstrim` was refused and the image kept 5,121 MB.
 3. **Never reflink that image**, because sharing cancels the reservation.
 
-**Rule 2 was found in review and is not tested.** Nor is a reboot. Phase 1 has to show that the
-reservation survives both.
+The block belongs to the loop device and not to the image, so it has to be set again at every start. A restart
+was not tested.
+
+## Next to XFS, or inside it
+
+Work that agents do, on a 5 GB btrfs that is either a volume of its own or an image on XFS. Same slowed disk as
+in the speed test, 1 ms per flush. Middle of three rounds, in random order.
+
+| | Next to XFS | Inside, reserved | Inside, growing |
+|---|---:|---:|---:|
+| Branch a 30,000-file repo | 6.9 ms | 7.9 ms | 9.2 ms |
+| `git status`, nothing cached | 0.48 s | 0.54 s | 0.53 s |
+| Read every file, nothing cached | 5.0 s | 5.6 s | 5.8 s |
+| Unpack 30,000 small files (a package install) | 2.9 s | 3.0 s | 3.5 s |
+| Four agents do that at once | 9.2 s | 9.2 s | 12.6 s |
+| Change 1,000 files and commit | 1.4 s | 1.3 s | 1.5 s |
+| Delete 30,000 files | 1.7 s | 1.6 s | 1.5 s |
+| **Small safe writes (SQLite, one after another)** | **539 per s** (469 to 572) | **327 per s** (317 to 328) | 268 per s (261 to 284) |
+| Flushes sent to the disk in all | 1,044 | 3,123 | 3,487 |
+| Written to the disk in all | 1,456 MB | 1,456 MB | 1,481 MB |
+
+A reserved image costs little for file work, but small safe writes ran at 61% of the speed. The whole workload sent
+about three times as many flushes to the disk. That fits, but flushes were not counted for the small writes alone,
+so it is a likely cause and not a proven one.
+
+**The other benchmark agrees.** A separate run on a real NVMe disk
+(kernel 7.0.14, a 13,000-file, 2 GB repo, middle of five) had these numbers:
+
+| | btrfs | btrfs on XFS | btrfs on ext4 | XFS reflink | ext4 full copy |
+|---|---:|---:|---:|---:|---:|
+| Make a branch | 23 ms | 32 ms | 96 ms | 1.06 s | 32.9 s |
+| Change it (66 MB of writes) | 0.8 s | 2.7 s | 5.1 s | 1.4 s | 1.8 s |
+| Delete it | 5 ms | 0.4 s | 5 ms | 0.6 s | 0.5 s |
+| Space for five branches | about 0 | about 2 MB | about 2 MB | 49 MB | 10 GB |
+
+Read it with two notes. The machine was serving other systems, so single values vary by up to five times (btrfs
+on XFS: 0.9 to 4.7 s for the changes). And its "btrfs" was also an image, on the host's ext4, only one layer
+less deep. So the direction is clear, the exact factor is not. Its images were growing ones.
+
+**Conclusion: next to XFS** wherever we create the volumes. A reserved image is a good second choice on a machine
+that already exists.
+
+## Ubuntu environments
+
+One Ubuntu 26.04 per agent: `systemd-nspawn`, started with its own systemd, own users (root inside is user
+323813376 outside) and own network, from a btrfs snapshot of one base. 2 CPUs, 4 GB RAM.
+
+| | |
+|---|---|
+| Base, built once | 574 MB with Git, Python and a C compiler |
+| Snapshot of it | 14 ms |
+| Start, until Ubuntu inside says it is ready | 0.67 to 0.91 s |
+| Memory, ten idle | 21 MB each |
+| Disk, ten running | 9 MB each |
+| Processor, ten idle | 0.18% of one core for all ten |
+
+The same files and programs, once run plainly on the host's kernel and once in the environment. Middle of five,
+taken in turns:
+
+| | Host | Environment | |
+|---|---:|---:|---|
+| Compile a 9,000-function C file | 47.1 s | 47.4 s | Same |
+| Write 20,000 files | 2.11 s | 2.08 s | Same |
+| Git: add, commit, status on 20,000 files | 0.56 s | 0.60 s | Within the spread |
+| Start 3,000 programs | 3.49 s | 3.94 s | 13% slower: 0.15 ms per program |
+
+Internet access and `apt install` worked. The two host folders we looked for were not there, only the environment's own
+processes were listed, and three tries to change a kernel setting were refused.
+
+**Docker inside an environment works, after one addition.** As delivered, it installed and started but could not
+start a container ("error mounting sysfs"): the kernel allows that only where an uncovered `/proc` and `/sys`
+exist, and nspawn covers parts of both. [`ownproc.py`](spike/ownproc.py) gives the environment a second pair of
+its **own**, the way Incus does. After that, running a container, its internet access and building an image worked,
+with no extra permissions. Through the new pair, 10 processes were visible (206 on the host), and all four tries
+to change a host setting and one to make it writable were refused. These are five chosen tries, not proof that the
+wall holds. Not everything in `/sys` belongs to one container, so an agent can read more about the host's kernel.
+The plan treats this as experimental until somebody has tried to break it. Binding the host's own `/proc` in, a common tip on the web, would show it the whole host.
+
+Not tested: browsers with their sandbox, graphics cards, speed of the network, and whether a determined attacker
+gets out. The agent program itself is not in these numbers.
 
 ## Getting space back
 
@@ -233,23 +313,23 @@ Both ends ran in the same VM, so this says nothing about crossing real networks 
 
 ## Comparison
 
-| | XFS + reserved btrfs image | btrfs only | ZFS | LVM thin |
+| | XFS + btrfs next to it | btrfs only | ZFS | LVM thin |
 |---|---|---|---|---|
-| Tree branch | 8 ms | 5 ms | 34 ms | 240 ms |
+| Tree branch | 5 ms | 5 ms | 34 ms | 240 ms |
 | Copy of a live database | Needs backup mode | Snapshot | Snapshot | Snapshot (not tested under load) |
 | Database speed, before / with a branch | 1,123 / 911 | 707 / 727 | 914 / 963 | 1,061 / 756 |
-| Full disk | Fine with the three rules, one untested | Writable once space is freed | Writable once space is freed | Free space is wrong |
+| Full disk | Writable once space is freed. An image instead of a volume: fine with the three rules | Writable once space is freed | Writable once space is freed | Free space is wrong |
 | Branching slows down over time | Database: yes, pieces. Trees: no | No | Not measured | Not measured |
 | Part of the kernel | Yes | Yes | No. Version 2.4.5 (3 Dec 2026) supports up to 7.3; 7.4 came out on 20 Dec | Yes |
 | Filesystems to look after | 2 | 1 | 1 | 1 per branch |
 
-**Recommendation: XFS plus one reserved btrfs image**, as you proposed, with databases outside the image.
-It gives nearly free tree branches and the fastest unshared databases, from parts that ship with every
-kernel. On a machine we install ourselves, btrfs can also be a volume next to XFS, which avoids the image and
-its rules ([decision 4](plan.md#decisions)). **This is a preference that the data allows, not a win that the data proves.**
+**Recommendation: XFS and btrfs next to each other**, databases on XFS and trees on btrfs. It gives nearly free
+tree branches and the fastest unshared databases, from parts that ship with every kernel. **This is a preference
+that the data allows, not a win that the data proves.**
 
 **ZFS passed everything with fewer rules to remember**, and is level on speed once data is shared. What
-speaks against it is that it is not in the kernel. Phase 1 repeats the comparison on a real disk, with old
+speaks against it is that it is not in the kernel. With Ubuntu as the host that weighs less, because Ubuntu
+ships a ZFS that fits its kernel. Phase 1 repeats the comparison on a real disk, with old
 and full filesystems and several branches at once, before we commit.
 
 ## What the tests do not prove
@@ -263,6 +343,9 @@ and full filesystems and several branches at once, before we commit.
   **That the four `pgbench` clients wrote all the time was not recorded.**
 - For images, a failed filesystem check was reported but did not lower the "good" count. None failed. The
   script now counts it.
+- In the comparison of btrfs next to and inside XFS, some steps report only whether the last command worked, and
+  a failure in one of the four parallel agents would not have stopped the test. All runs of one kind wrote the same
+  amount to the disk within 1%, so a missing step is unlikely.
 - The plain copy failing shows that the check can catch mixed-up files. There is no such proof for missing
   log files or a single bad index.
 
@@ -270,7 +353,7 @@ and full filesystems and several branches at once, before we commit.
 
 A real SSD; databases larger than about 1 GB; many branches running at once; btrfs balance and months of
 use; power cuts of the whole machine (a branch from a live image comes close, but is not the same);
-sending branches between machines; Docker inside an environment on btrfs.
+sending branches between machines.
 
 ## Mistakes made on the way
 
@@ -279,6 +362,8 @@ Kept because they explain the raw files:
 - An early clean-up pattern also unmounted `/sys`. The VM was restarted and those runs were thrown away.
 - Two batches once ran at the same time on the same disk. Those results were thrown away, and the script
   now takes a lock.
+- The Docker test: its Postgres step used a container name that Docker does not allow, and its last variant (`d3`)
+  met a leftover from an earlier try. Neither says anything about Docker. The script is fixed; the log is as it was.
 - `initdb` first ran without a final sync, so image branches rightly missed a config file. Fixed before
   the counted runs.
 
@@ -287,7 +372,7 @@ Kept because they explain the raw files:
 ```sh
 spike/up.sh <public key file>    # on a Proxmox host with 14 GB of free memory: makes the VM
 spike/vm.sh -c spike/*.py spike/*.sh spike/stellar-volume   # from your machine: copies the scripts
-spike/vm.sh 'cd /root; bash prep.sh; setsid nohup bash all.sh &'    # about 90 minutes
+spike/vm.sh 'cd /root; bash prep.sh; setsid nohup bash all.sh &'    # about 2.5 hours
 spike/down.sh                    # on the Proxmox host: removes everything
 ```
 

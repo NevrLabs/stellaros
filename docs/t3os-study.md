@@ -131,7 +131,7 @@ tailnet (`t3os-space:248-260`, `docs/security.md`).
 |---|---|---|
 | "An agent works at 3 a.m. with nobody there" as the design test | **Copy** | It is the right question for every feature |
 | Refuse non-empty disks; harmless until a disk is chosen; plain error screens | **Copy** | The safest unattended installer we have read |
-| Stamped, repeatable first boot | **Copy the property**, not the script | NixOS gives most of it for free |
+| Stamped, repeatable first boot | **Copy the property**, not the script | One pinned Nix bundle on top of Ubuntu |
 | Setup as a playbook for an agent, one plan, one "go" | **Copy** | Better than a wizard, and nothing to build |
 | Things live as long as the connection that asked for them | **Copy, and widen** | The best clean-up rule in the project. We use it for branches, with a lease so a network drop is not a delete |
 | Private X11 screen per session with a memory cap | **Copy** (MIT, keep the notice) | Solved, tested. Change: runs inside the agent's environment, and each screen has its own access |

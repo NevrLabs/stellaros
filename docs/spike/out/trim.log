@@ -1,0 +1,3 @@
+R {"t": "trim", "discard_blocked": false, "reserved_mb": 5121, "after_fstrim_mb": 513, "fstrim_rc": 0, "out": "/b/0: 4.5 GiB (4831019008 bytes) trimmed"}
+R {"t": "trim", "discard_blocked": true, "reserved_mb": 5121, "after_fstrim_mb": 5121, "fstrim_rc": 1, "out": "fstrim: /b/0: the discard operation is not supported"}
+R {"t": "trim", "step": "image attached again", "discard_max_bytes": 0}
