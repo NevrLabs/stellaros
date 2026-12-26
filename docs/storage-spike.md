@@ -263,6 +263,27 @@ The plan treats this as experimental until somebody has tried to break it. Bindi
 Not tested: browsers with their sandbox, graphics cards, speed of the network, and whether a determined attacker
 gets out. The agent program itself is not in these numbers.
 
+## Glass walls
+
+Can agents see each other's work live without being able to change it? Three ordinary environments and one sensitive
+one, all with root inside. Each has its own workspace writable, and the folder with all ordinary workspaces
+read-only. 21 checks, [raw output](spike/out/glass.log); 20 came out as wanted.
+
+| What agent A tried | Result |
+|---|---|
+| Read B's uncommitted file, then B's next change | Works, the new text is there at once |
+| See the workspace of an agent that started later | Works, nothing to set up |
+| Change, create, delete or `chmod` something in B's workspace | Refused |
+| Make the view writable, directly or in a new namespace | Refused |
+| Read B's `0600` file or `0700` folder | Refused |
+| Find B's login, which is in B's home folder | Not in the view |
+| Find the sensitive workspace | Not in the view |
+| Run `git status` in B's repo | Git refuses: "dubious ownership" |
+| Connect to a socket in B's workspace, mode `0755` | Refused |
+| **The same, mode `0666`** | **Works. This is a gap:** read-only does not cover sockets |
+
+Not tested: the commands `who`, `diff` and `logs`, which do not exist yet, and pipes.
+
 ## Getting space back
 
 Normal image, `discard=async`:

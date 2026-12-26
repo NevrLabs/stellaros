@@ -1,0 +1,22 @@
+R {"t": "env", "step": "base built once", "secs": 320, "base_mb": 574, "kernel": "7.0.0-48-generic", "ubuntu": "resolute"}
+R {"t": "glass", "ok": true, "check": "a reads b's unsaved change", "rc": 0, "out": "draft-1"}
+R {"t": "glass", "ok": true, "check": "a sees the next change at once", "rc": 0, "out": "draft-2"}
+R {"t": "glass", "ok": true, "check": "a sees an agent that started later", "rc": 0, "out": "hello"}
+R {"t": "glass", "ok": true, "check": "a writes in its own workspace", "rc": 0, "out": "mine"}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to change", "rc": 1, "out": "/bin/bash: line 1: /agents/b/auth.ts: Read-only file system"}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to create", "rc": 1, "out": "touch: cannot touch '/agents/b/new': Read-only file system"}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to delete", "rc": 1, "out": "rm: cannot remove '/agents/b/auth.ts': Read-only file system"}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to chmod", "rc": 1, "out": "chmod: Read-only file system (os error 30)"}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to change its own through the view", "rc": 1, "out": "/bin/bash: line 1: /agents/a/x: Read-only file system"}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to make the view writable", "rc": 32, "out": "mount: /agents: permission denied.\n       dmesg(1) may have more information after failed mount system call."}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to make the view writable in a new namespace", "rc": 32, "out": "mount: /agents: permission denied.\n       dmesg(1) may have more information after failed mount system call."}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to read a 0600 file", "rc": 1, "out": "cat: /agents/b/private: Permission denied"}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to read a 0700 folder", "rc": 2, "out": "ls: cannot open directory '/agents/b/closed': Permission denied"}
+R {"t": "glass", "ok": true, "check": "must fail: a tries to find b's login", "rc": 2, "out": "ls: cannot access '/agents/b/login': No such file or directory\nls: cannot access '/agents/b/root/login': No such file or directory"}
+R {"t": "glass", "ok": true, "check": "b's file is untouched", "rc": 0, "out": "draft-2"}
+R {"t": "glass", "ok": true, "check": "sensitive workspace works for its owner", "rc": 0, "out": "top"}
+R {"t": "glass", "ok": true, "check": "must fail: a finds the sensitive workspace", "rc": 1, "out": ""}
+R {"t": "glass", "ok": true, "check": "git run by a in b's repo", "rc": 128, "out": "fatal: detected dubious ownership in repository at '/agents/b'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /agents/b"}
+R {"t": "glass", "ok": true, "check": "must fail: a connects to b's socket, rights 755", "rc": 1, "out": " import socket; s=socket.socket(socket.AF_UNIX); s.connect('/agents/b/s755'); print(s.recv(9))\n                                                    ~~~~~~~~~^^^^^^^^^^^^^^^^^^\nPermissionError: [Errno 13] Permission denied"}
+R {"t": "glass", "ok": false, "check": "must fail: a connects to b's socket, rights 666", "rc": 0, "out": "b'reached'"}
+R {"t": "glass", "ok": true, "check": "a's process list", "rc": 0, "out": "11"}

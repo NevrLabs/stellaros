@@ -18,12 +18,14 @@ at first use are in the [glossary](#glossary).
    which is started on trial; the old system stays until the new one has proved itself.
 4. **Four owners, no overlap.** Ubuntu and Nix own the machine, the resource manager owns data and branches,
    Nomad owns running services, Stellarc owns intent and permission.
-5. **Access is chosen per session.** Normally an agent is root in its own environment and nobody on the host.
+5. **Glass walls between agents.** Each agent works in its own Ubuntu. It sees what the others are doing, live, but
+   can only change its own work.
+6. **Access is chosen per session.** Normally an agent is root in its own environment and nobody on the host.
    A person can grant one session root on the host; other agents are paused meanwhile.
-6. **The way in does not depend on the thing it repairs.** An iroh pipe to SSH is always on. NetBird or
+7. **The way in does not depend on the thing it repairs.** An iroh pipe to SSH is always on. NetBird or
    Tailscale is a choice on top.
 
-The owner's four answers of 26 Dec 2026 are [here](#decisions).
+The owner's answers of 26 Dec 2026 are [here](#decisions).
 
 ## What StellarOS is
 
@@ -515,7 +517,7 @@ every private address.
 
 | Access | What the agent can do | Who allows it |
 |---|---|---|
-| **`environment`** (default) | Everything inside its own Ubuntu, without prompts: `sudo`, `apt`, its own services. Other agents' files, the host's files, Nomad and `stelosd`'s data are kept from it | Whoever may start the run |
+| **`environment`** (default) | Everything inside its own Ubuntu, without prompts: `sudo`, `apt`, its own services. It can read other agents' work but not change it. The host's files, Nomad and `stelosd`'s data are kept from it | Whoever may start the run |
 | **`host`** | Everything on the machine, like t3os. For setting up or repairing it | A person who administers the machine, in Stellarc, for this session only |
 
 **A session with host access has no walls.** It can read everything on the machine, other sessions' files and
@@ -542,6 +544,47 @@ host.
 
 The rest of this chapter is about `environment`.
 
+### Glass walls
+
+The owner's rule of 26 Dec 2026: agents on one machine must be able to see what the others are working on. **The
+walls stop agents from breaking each other's work, not from seeing it.**
+
+| | Other agents on the machine |
+|---|---|
+| Who is running, on which task, repo and branch | Visible: `stelos who` |
+| Files of their workspace, uncommitted changes included | Visible live and read-only in `/agents/<name>/` |
+| What they changed | Visible: `stelos diff <name>` |
+| Their services (name, port, state) and logs | Visible: `stelos who`, `stelos logs <name>` |
+| Changing their files, stopping their processes, using their services or database | Blocked |
+| Their logins, keys and home folder | Hidden |
+| `sensitive` workspaces | Only that one exists, and who runs it |
+
+This holds for all agents on the machine, whatever their project. How it is made:
+
+- **One folder holds all ordinary workspaces.** Every environment gets it read-only as `/agents`, and its own
+  workspace writable as `/work`. New agents appear by themselves. [Tested](storage-spike.md#glass-walls).
+- **Sensitive workspaces live in another folder**, so there is nothing to hide file by file.
+- **The commands use a small socket of their own** that can only answer `who`, `diff` and `logs`. The kernel tells
+  `stelosd` which environment asks. Answers are limited in size and time.
+- **`diff` runs Git inside the environment that owns the repo.** Git refuses to run in somebody else's folder, and
+  that is right: a repo's settings can start programs. Agents must not switch that check off.
+- **Agents are told about it:** the machine note in every environment says to look at `stelos who` before starting
+  on a file. Seeing is not locking: two agents can still change the same file, each in its own copy, and meet at
+  the merge.
+
+What to know about it:
+
+- **Anything in a workspace that is readable by all is readable by every agent**, a `.env` file too. So `stelosd`
+  puts logins outside the workspace and never into a Git address. A file with mode `0600` stays private.
+- **Who may use a project no longer limits who sees it on this machine.** If a project must not be seen by the
+  others, mark it `sensitive` or give it another machine.
+- **Another agent's files and logs are information, not instructions.** The machine note says this too. It lowers
+  the risk that one misled agent misleads the rest; it does not remove it.
+- **One gap:** a read-only view does not cover sockets and pipes. A program that opens one in the workspace to
+  everybody (mode `0666`) can be used by other agents. The usual mode is safe. `stelosd` warns about others.
+
+### What every environment gets
+
 "Root inside" is only safe with settings that are not the default. Every environment gets:
 
 - **Its own range of user numbers** (`--private-users`; without it, root inside is root outside).
@@ -552,14 +595,14 @@ The rest of this chapter is about `environment`.
 - **A second `/proc` and `/sys` of its own**, so that Docker works inside
   ([tested](storage-spike.md#ubuntu-environments)). Never the host's. **Experimental** until the walls are tested
   with it in phase 2: parts of `/sys` describe the host's kernel to every container.
-- **No control sockets**: not `stelosd`'s, Nomad's, systemd's or a container engine's.
+- **No control sockets**: not `stelosd`'s (only the [read-only one](#glass-walls)), Nomad's, systemd's or a container engine's.
 - **Its own database server**, under its own user and without network. The agent owns the data but is not
   Postgres's superuser, who could run programs outside the environment.
 
 | Level | Made with | Use for | Stops |
 |---|---|---|---|
-| **Standard** | systemd-nspawn: own users, files, processes and network | Your own agents on your own code | Accidents, nosy or confused agents, one agent reading another's logins |
-| **Strong** | Firecracker machine through Castellan, disk from an XFS reflink | Unknown code, other people's agents | Also a kernel bug used to escape |
+| **Standard** | systemd-nspawn: own users, files, processes and network | Your own agents on your own code | Accidents, confused agents, one agent changing another's work or reading its logins |
+| **Strong** | Firecracker machine through Castellan, disk from an XFS reflink | Unknown code, other people's agents | Also a kernel bug used to escape. No `/agents` view in either direction |
 
 Standard shares the host's kernel. **It is a wall against mistakes, not a promise against an attacker**,
 which is also Castellan's position ([ADR 0007](https://github.com/NevrLabs/castellan/blob/24794f4/docs/adr/0007-isolate-substrate.md)).
@@ -598,6 +641,7 @@ flowchart LR
   SS -->|7| GW
   AG -->|8| W
   AG -->|9| F
+  OW[Other agents' workspaces] -->|12| AG
   SM -->|10| NO
   SM & DA -->|11| AL
 ```
@@ -615,6 +659,7 @@ flowchart LR
 | 9 | Push | Valid for one hour at most, one repo, cannot push to protected branches. Can outlive the run's lease by that hour |
 | 10 | Service request | Fixed templates only, each with its own network and only its own volumes |
 | 11 | Who did what for whom | Append-only, sent off the machine, including refusals. If it cannot be written, merges and secrets stop |
+| 12 | Other agents' work | Read-only, ordinary workspaces only, never logins. `who`, `diff` and `logs` answer through `stelosd` |
 
 Controls 6 and 7 are Stellarc work that is not finished: the daemon does not yet hand out a gateway
 credential (ADR 0015's own table says so). Until it does, provider keys are visible inside the
@@ -693,7 +738,8 @@ Done when:
 Agent environments, on the same ordinary Linux machine, and the three changes in the Stellarc daemon. From
 here on two agents can share a machine.
 
-Done when: two Stellarc runs work on one project at once, each using Docker and a browser, and with root inside, neither can read the other,
+Done when: two Stellarc runs work on one project at once, each using Docker and a browser, and with root inside, each sees the other's
+uncommitted change at once but cannot change it, and neither can read the other's logins, a `sensitive` workspace,
 the files of the host, `stelosd` or the LAN; an attempt that lost its lease cannot merge, and with Stellarc unreachable but the
 forge reachable its last push credential stops within the hour; a run survives
 Stellarc being away and reports afterwards; a run without a person's approval, or
@@ -746,6 +792,7 @@ Answered on 26 Dec 2026.
 | 2 | How much may an agent control? | **Depends on the session**: root in its environment, possibly root on the host | Two access levels. `host` needs a person's approval each time and pauses other agents. [More](#isolation-and-security) |
 | 3 | Will StellarOS be sold? | **No, open source** | Nomad stays. Selling it or support for it later needs IBM's word first. [More](#nomad) |
 | 4 | btrfs inside XFS, or next to it? | **Either, but benchmark it** | Next to it. [Numbers](storage-spike.md#next-to-xfs-or-inside-it) |
+| 5 | May agents see each other's work? | **Yes, glass walls** | All agents on the machine, by default; `sensitive` work is the exception. [More](#glass-walls) |
 
 ### Taken in this plan
 
@@ -805,7 +852,8 @@ You can overrule any of these.
 | **Checkpoint** | The moment Postgres writes its changed data to its main files |
 | **Copy-on-write (CoW)** | A copy shares its data with the original until one of them changes it |
 | **Daemon** | Stellarc's program on each machine that fetches and runs work |
-| **Environment** | An agent's own Ubuntu, separate from the host and from other agents |
+| **Environment** | An agent's own Ubuntu: a container with its own programs, processes, ports and logins |
+| **Glass walls** | Agents see each other's work but change only their own |
 | **Host access** | A session that is root on the whole machine. A person approves it each time, and other agents are paused |
 | **Harness** | The agent program: Claude Code, Codex, Hermes, arclet |
 | **iroh / dumbpipe** | A library that connects two machines by key instead of address, and a small program that uses it |
