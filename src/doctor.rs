@@ -70,6 +70,9 @@ fn loop_of(trees: &Path) -> Option<String> {
     let source = run(Command::new("findmnt").args(["-no", "SOURCE", "-T"]).arg(trees)).ok()?;
     source.strip_prefix("/dev/").filter(|s| s.starts_with("loop")).map(|s| s.split('[').next().unwrap_or(s).to_owned())
 }
+fn backing(l: &str) -> PathBuf {
+    text(format!("/sys/block/{l}/loop/backing_file")).into()
+}
 fn home(user: &str) -> PathBuf {
     let line = run(Command::new("getent").args(["passwd", user])).unwrap_or_default();
     line.split(':').nth(5).unwrap_or("/nonexistent").into()
@@ -178,17 +181,21 @@ fn storage(root: &Path, user: &str) -> Vec<Check> {
 /// A full disk under the image, or one disk clean-up inside it, must not be able to break it.
 fn image_check(root: &Path, l: &str) -> Check {
     let block = text(format!("/sys/block/{l}/queue/discard_max_bytes"));
-    let backing = text(format!("/sys/block/{l}/loop/backing_file"));
-    if Path::new(&backing) != image(root).canonicalize().unwrap_or_default() {
+    let backing = backing(l);
+    if backing != image(root).canonicalize().unwrap_or_default() {
         return bad(
             "image",
             Level::Fail,
-            format!("the workspaces are on {backing}, not on {}", image(root).display()),
+            format!("the workspaces are on {}, not on {}", backing.display(), image(root).display()),
             "unmount it, then: sudo stelos mount",
         );
     }
     // `cp` shares space by default, so a plain copy of the image undoes the reservation. Only root can look.
-    if is_root() && run(Command::new("filefrag").arg("-v").arg(image(root))).is_ok_and(|o| o.contains("shared")) {
+    let extents = if is_root() { run(Command::new("filefrag").arg("-v").arg(image(root))) } else { Ok(String::new()) };
+    if let Err(e) = &extents {
+        return bad("image", Level::Warn, format!("cannot tell whether a copy shares its space: {e}"), "sudo apt install e2fsprogs");
+    }
+    if extents.is_ok_and(|o| o.contains("shared")) {
         return bad(
             "image",
             Level::Fail,
@@ -535,6 +542,9 @@ pub fn mount(root: &Path) -> Result<()> {
     }
     let mounted = fs_type(&trees)? == "btrfs";
     let device = match loop_of(&trees) {
+        Some(l) if mounted && backing(&l) != img.canonicalize()? => {
+            return err(format!("{} is on {}, not on {}", trees.display(), backing(&l).display(), img.display()));
+        }
         Some(l) if mounted => format!("/dev/{l}"),
         _ if mounted => return Ok(()), // a real btrfs volume
         _ => run(Command::new("losetup").args(["--find", "--show", "--nooverlap", "--direct-io=on"]).arg(&img))

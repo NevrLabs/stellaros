@@ -10,22 +10,22 @@ OPS = [["refresh", "shop"], ["discard", "work"], ["ensure", "shop", "new-{}"], [
 def step(n, last):
     """On the machine: check what the last reset left, then start the next operation and pull the plug."""
     from common import BIN, LIVE, check, sh, sql, st
-    h = os.path.expanduser("~/reset"); sh(f"rm -f {LIVE}/pg/postmaster.pid {LIVE}/s/.s*; {BIN}pg_ctl -D {LIVE}/pg -w -l {LIVE}/log start")
+    h = os.path.expanduser("~/reset"); sh(f"[ -S {LIVE}/s/.s.PGSQL.5432 ] && {BIN}pg_isready -q -h {LIVE}/s || {{ rm -f {LIVE}/pg/postmaster.pid {LIVE}/s/.s*; {BIN}pg_ctl -D {LIVE}/pg -w -l {LIVE}/log start; }}")
     look = lambda run: (lambda e: (open(e["path"] + "/work").read(), sql(e["env"]["DATABASE_URL"], "select max(n) from mark")))(st("ensure", "shop", run))
     if n > 1:
-        op = json.load(open(h + ".op")); o = st("list", "--json"); hit = not os.path.exists(h + ".done"); runs = [w["run"] for w in o["workspaces"]]
-        good = not o["unknown"] and not o["problems"] and all(w["status"] in ("active", "trash") for w in o["workspaces"]) and all(look(r) == (str(n - 1),) * 2 for r in ["work"] + [r for r in runs if r == f"copy-{n - 1}"])
-        check(f"reset {n - 1} {'during' if hit else 'after'}: {' '.join(op)}", good, (o, look("work")))
+        op = json.load(open(h + ".op")); o = st("list", "--json"); rc = open(h + ".done").read().strip() if os.path.exists(h + ".done") else None; hit = rc is None and os.path.exists(h + ".started"); runs = [w["run"] for w in o["workspaces"]]
+        good = rc in (None, "0") and not o["unknown"] and not o["problems"] and all(w["status"] in ("active", "trash") for w in o["workspaces"]) and all(look(r) == (str(n - 1),) * 2 for r in ["work"] + [r for r in runs if r == f"copy-{n - 1}"])
+        check(f"reset {n - 1} {'during' if hit else 'before' if rc is None else 'after'}: {' '.join(op)}", good, (rc, o, look("work")))
         for r in runs:
             if r != "work": st("discard", r, ok=False); st("delete", r)
     if last: return
     e = st("ensure", "shop", "work"); open(e["path"] + "/work", "w").write(str(n)); sql(e["env"]["DATABASE_URL"], "create table if not exists mark(n int)"); sql(e["env"]["DATABASE_URL"], f"insert into mark values ({n})")
     op = [a.format(n) for a in OPS[n % len(OPS)]]
     if op[0] == "restore": st("discard", "work")
-    json.dump(op, open(h + ".op", "w")); sh(f"rm -f {h}.done; sync"); sh("echo 1 | sudo tee /proc/sys/kernel/sysrq")
-    subprocess.Popen(["sh", "-c", f"stelos {' '.join(op)} && touch {h}.done && sync {h}.done"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    json.dump(op, open(h + ".op", "w")); sh(f"rm -f {h}.done {h}.started; sync"); sh("echo 1 | sudo tee /proc/sys/kernel/sysrq")
+    subprocess.Popen(["sh", "-c", f"sleep 1; touch {h}.started; sync {h}.started; stelos {' '.join(op)}; echo $? > {h}.done; sync {h}.done"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     wait = random.uniform(0, 3 if op[0] == "refresh" else 0.25)
-    subprocess.Popen(["sudo", "sh", "-c", f"sleep {wait}; echo b > /proc/sysrq-trigger"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(["sudo", "sh", "-c", f"sleep {1 + wait}; echo b > /proc/sysrq-trigger"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def drive(want, folder, ssh):
@@ -45,8 +45,10 @@ def drive(want, folder, ssh):
         p = on(f"cd {folder} && python3 reset.py step {n}"); out = (p.stdout + p.stderr).strip() if p else ""
         if out: print(out, flush=True)
         if "FAIL" in out or "Traceback" in out: sys.exit(1)
-        hits += " during: " in out; time.sleep(3); boot = up(boot)
-    p = on(f"cd {folder} && python3 reset.py step {n + 1} last"); print(p.stdout.strip()); print(f"{hits} resets in the middle of an operation, {n} in all: nothing lost" if p.returncode == 0 else p.stderr)
+        hits += " during: " in out; boot = up(boot)
+    p = on(f"cd {folder} && python3 reset.py step {n + 1} last"); print(p.stdout.strip() if p else "no answer")
+    if not p or p.returncode: sys.exit(p.stderr if p else 1)
+    print(f"{hits} resets in the middle of an operation, {n} in all: nothing lost")
 
 
 if sys.argv[1] == "step": step(int(sys.argv[2]), len(sys.argv) > 3)

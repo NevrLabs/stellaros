@@ -85,7 +85,13 @@ st("refresh", "shop", "--repo"); check("not after refreshing only the code eithe
 check("nor through an older workspace", "settings" in st("ensure", "shop", "no-mask-yet", "--from", "after-refresh", ok=False).stderr)
 check("who already works goes on", st("ensure", "shop", "after-refresh")["id"] == d["id"]); open(CONF, "w").write(SHOP); st("refresh", "shop")
 
+bad = "psql -v ON_ERROR_STOP=1 -c \"create function fine() returns bool language sql as 'select true'; create table aaa(x int check (fine())); insert into aaa values (1); create or replace function fine() returns bool language sql as 'select false'\""
+open(CONF, "w").write(SHOP + f"mask = {json.dumps(bad)}\n")
+p = st("refresh", "shop", "--database", ok=False, timeout=60); check("masked data that cannot be moved is an error, not an endless wait", p.returncode and "moving the masked data" in p.stderr, p.stderr); open(CONF, "w").write(SHOP)
+
 # ---------------------------------------------------------------- things that go wrong
+seed = f"{ROOT}/db/seeds/{record('project-shop')['database']['id']}"; ready = st("doctor", "--project", "shop", ok=False).returncode; os.rename(seed, seed + "x"); p = st("doctor", "--project", "shop", ok=False)
+check("the doctor notices a prepared database that is gone", ready == 0 and p.returncode and "is gone" in p.stdout, p.stdout); os.rename(seed + "x", seed)
 x, y = st("ensure", "shop", "x"), st("ensure", "shop", "y"); st("discard", "x"); block = f"{ROOT}/db/trash/{y['id']}"; os.makedirs(block + "/in-the-way")
 p = later(86400, ok=False); one = record("ws-" + x["id"])["idle"]; q = st("sweep", ok=False); two = record("ws-" + x["id"])["idle"]
 check("a clean-up that keeps failing is reported, and counts no day twice", p.returncode and q.returncode and y["id"] in p.stderr and 86400 <= one <= two < 86460, (p.stderr, one, two))
@@ -99,13 +105,17 @@ p = st("list", ok=False); check("a record that is about another workspace stops 
 u = z["env"]["DATABASE_URL"]; sql(u, "create table kept as select 1 as n"); f = f"{ROOT}/db/run/{z['id']}/postmaster.pid"; pid = open(f).readline().strip(); text = open(f).read()
 sh(f"kill -9 {pid}"); time.sleep(1); open(f, "w").write(text.replace(pid, str(os.getpid()), 1)); st("ensure", "shop", "y"); check("a process number that now belongs to somebody else is no database server", sql(u, "select n from kept") == "1")
 st("discard", "y"); st("ensure", "shop", "y", env={**os.environ, "STELLARC_NODE_TOKEN": "leak", "PGPORT": "1", "PGHOST": "/nowhere"})
+hidden = subprocess.Popen([sys.executable, "-c", "import ctypes, time; c = ctypes.CDLL(None); c.prctl(15, b'postgres'); c.prctl(4, 0); print(1, flush=True); time.sleep(99)"], stdout=subprocess.PIPE, cwd=f"{ROOT}/db/run/{z['id']}"); hidden.stdout.readline()
+p = st("discard", "y", ok=False); check("a database server that cannot be looked at does not count as stopped", p.returncode and "cannot see" in p.stderr and os.path.exists(f"{ROOT}/db/run/{z['id']}"), p.stderr); hidden.kill(); hidden.wait(); st("ensure", "shop", "y")
 seen = sql(u, "create temp table e(l text); copy e from program 'env'; select string_agg(l, ' ') from e"); check("the database server knows none of the caller's secrets", "PATH=" in seen and "leak" not in seen, seen)
 
 # ---------------------------------------------------------------- one attempt at a time
 stubborn = subprocess.Popen(["sh", "-c", 'trap "" TERM; while :; do sleep 0.2; done'], cwd="/", env={**os.environ, "STELOS_WORKSPACE": z["id"]}); person = subprocess.Popen(["sleep", "99"], cwd=z["path"])
 st("ensure", "shop", "y"); check("asking again leaves a working agent alone", stubborn.poll() is None)
 check("nobody copies a workspace while somebody works in it", "still works" in st("ensure", "shop", "copy-of-y", "--from", "y", ok=False).stderr)
-st("ensure", "shop", "y", "--take-over"); stubborn.wait(5); check("a new attempt ends the old one, but not a person who looks around", person.poll() is None); person.kill(); person.wait()
+st("ensure", "shop", "y", "--attempt", "2"); stubborn.wait(5); check("a new attempt ends the old one, but not a person who looks around", person.poll() is None); person.kill(); person.wait()
+second = subprocess.Popen(["sleep", "99"], cwd="/", env={**os.environ, "STELOS_WORKSPACE": z["id"]}); p = st("ensure", "shop", "y", "--attempt", "1", ok=False)
+check("an old attempt that comes late is refused, and ends nothing", p.returncode and "too late" in p.stderr and second.poll() is None, p.stderr); second.kill(); second.wait()
 
 # ---------------------------------------------------------------- names from outside
 check("a run name is never a path", os.path.dirname(st("ensure", "shop", "../../../etc/x; rm -rf /")["path"]) == f"{ROOT}/trees/agents")

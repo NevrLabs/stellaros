@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -52,17 +53,25 @@ pub(crate) fn err<T>(m: impl Into<String>) -> Result<T> {
     Err(Error(m.into()))
 }
 
+/// If we are killed, so is this program, and does not go on working behind the next call's back. Not what it starts itself:
+/// database servers are found by their folder, and a set-up or mask script only works on a copy that nobody uses yet.
+pub(crate) fn tied(cmd: &mut Command) -> &mut Command {
+    let us = std::process::id().cast_signed();
+    // SAFETY: two system calls in the forked child.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // We were killed before it was set.
+            if libc::getppid() == us { Ok(()) } else { Err(std::io::Error::from_raw_os_error(libc::ESRCH)) }
+        })
+    }
+}
 /// Runs a program to its end. Its error output becomes our error.
 pub(crate) fn run(cmd: &mut Command) -> Result<String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
-    // SAFETY: one system call in the forked child. If we are killed, so is it: nothing goes on working behind the next call's back.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            Ok(())
-        });
-    }
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| Error(format!("cannot run {name}: {e}")))?;
+    let out = tied(cmd).stdin(Stdio::null()).output().map_err(|e| Error(format!("cannot run {name}: {e}")))?;
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned());
     }
@@ -126,6 +135,8 @@ pub struct Workspace {
     /// Up to when `idle` was counted. Both are always written together, so no time counts twice.
     pub counted: u64,
     pub keep: bool,
+    /// The newest attempt that was given this workspace.
+    pub attempt: u64,
     /// The settings its database was made with.
     pub database: Option<Database>,
     /// The run whose files this one started from, if any.
@@ -273,8 +284,9 @@ impl Stelos {
     /// Returns the workspace of this run, making it if needed. Safe to repeat.
     /// `from` is an earlier, finished run whose files and data to start from (its database server is stopped for the copy).
     /// If it is gone, the project's prepared copy is used.
-    /// `take_over` first ends every process that an earlier attempt of this run left behind.
-    pub fn ensure(&self, project: &str, run_name: &str, from: Option<&str>, take_over: bool) -> Result<Ready> {
+    /// `attempt` makes this the only attempt: whatever an earlier one left running is ended, and from now on an earlier
+    /// one that comes late is refused.
+    pub fn ensure(&self, project: &str, run_name: &str, from: Option<&str>, attempt: Option<u64>) -> Result<Ready> {
         if run_name.is_empty() || run_name.len() > 300 || run_name.chars().any(char::is_control) {
             return err("a run needs a name of 1 to 300 plain characters");
         }
@@ -285,7 +297,12 @@ impl Stelos {
         let w = match found {
             Some(w) if w.project != project => return err(format!("{run_name:?} belongs to project {}", w.project)),
             Some(mut w) => {
-                if take_over {
+                if let Some(n) = attempt {
+                    if n < w.attempt {
+                        return err(format!("attempt {n} of {run_name:?} comes too late: attempt {} has the workspace", w.attempt));
+                    }
+                    w.attempt = n;
+                    self.save(&w)?;
                     end_agents(&w.id)?;
                 }
                 // Asked for again after a long pause: back from the trash, with everything in it.
@@ -297,7 +314,12 @@ impl Stelos {
                 }
                 w
             }
-            None => self.create(project, run_name, &p, from)?,
+            None => {
+                let mut w = self.create(project, run_name, &p, from)?;
+                w.attempt = attempt.unwrap_or(0);
+                self.save(&w)?;
+                w
+            }
         };
         let mut env = BTreeMap::from([(MARK.into(), w.id.clone())]);
         if let Some(d) = &w.database {
@@ -324,7 +346,11 @@ impl Stelos {
             }
             (Some(d), Some(s)) => {
                 pg::installed(d)?;
-                Some(self.seed(&s.id))
+                let seed = self.seed(&s.id);
+                if fs::read_to_string(seed.join("PG_VERSION")).unwrap_or_default().trim() != d.version.to_string() {
+                    return err(format!("the prepared database of {project} is gone from {}. {refresh}", seed.display()));
+                }
+                Some(seed)
             }
         };
         Ok((tree, data))
@@ -369,6 +395,7 @@ impl Stelos {
             idle: 0,
             counted: now(),
             keep: false,
+            attempt: 0,
             database: p.database.clone(),
             from: old.map(|o| o.run),
         };
@@ -737,10 +764,32 @@ fn free(p: &Path) -> Result<f64> {
 /// In the environment of every agent, and so of everything it starts.
 const MARK: &str = "STELOS_WORKSPACE";
 
-pub(crate) fn processes(which: impl Fn(&Path) -> bool) -> Result<Vec<i32>> {
-    let me = std::process::id().cast_signed();
-    let pids = fs::read_dir("/proc")?.flatten().filter_map(|e| Some((e.file_name().to_str()?.parse().ok()?, e.path())));
-    Ok(pids.filter(|(pid, p)| *pid != me && which(p)).map(|(pid, _)| pid).collect())
+/// All but ourselves, with their folder in /proc.
+pub(crate) fn processes() -> Result<Vec<(i32, PathBuf)>> {
+    let mut v = vec![];
+    for e in fs::read_dir("/proc")? {
+        let e = e?;
+        match e.file_name().to_string_lossy().parse::<i32>() {
+            Ok(pid) if pid != std::process::id().cast_signed() => v.push((pid, e.path())),
+            _ => {}
+        }
+    }
+    Ok(v)
+}
+/// Looks again while holding on to the process, so a number that was given to a new one in the meantime does no harm.
+pub(crate) fn signal(pid: i32, signal: i32, still: impl Fn(&Path) -> bool) {
+    // SAFETY: plain system calls; the descriptor is ours alone.
+    unsafe {
+        let fd = libc::syscall(libc::SYS_pidfd_open, pid, 0);
+        let Ok(fd) = i32::try_from(fd) else { return };
+        if fd < 0 {
+            return; // gone
+        }
+        let fd = OwnedFd::from_raw_fd(fd);
+        if still(&Path::new("/proc").join(pid.to_string())) {
+            libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, std::ptr::null::<libc::siginfo_t>(), 0);
+        }
+    }
 }
 fn is_marked(proc: &Path, id: &str) -> bool {
     let want = format!("{MARK}={id}");
@@ -749,18 +798,20 @@ fn is_marked(proc: &Path, id: &str) -> bool {
 /// Processes that belong to this workspace's agent, or have their working folder in it.
 fn users(id: &str, tree: &Path) -> Result<Vec<i32>> {
     let tree = if tree.try_exists()? { tree.canonicalize()? } else { tree.to_owned() };
-    processes(|p| fs::read_link(p.join("cwd")).is_ok_and(|c| c.starts_with(&tree)) || is_marked(p, id))
+    let uses = |p: &Path| fs::read_link(p.join("cwd")).is_ok_and(|c| c.starts_with(&tree)) || is_marked(p, id);
+    Ok(processes()?.into_iter().filter(|(_, p)| uses(p)).map(|(pid, _)| pid).collect())
 }
 /// Ends an agent and all it started. A person who only looks around in the folder is left alone.
 fn end_agents(id: &str) -> Result<()> {
     for tenth in 0..100 {
-        let pids = processes(|p| is_marked(p, id))?;
-        if pids.is_empty() {
+        let mut agents = processes()?;
+        agents.retain(|(_, p)| is_marked(p, id));
+        if agents.is_empty() {
             return Ok(());
         }
         if tenth == 0 || tenth >= 30 {
-            for pid in pids {
-                unsafe { libc::kill(pid, if tenth == 0 { libc::SIGTERM } else { libc::SIGKILL }) };
+            for (pid, _) in agents {
+                signal(pid, if tenth == 0 { libc::SIGTERM } else { libc::SIGKILL }, |p| is_marked(p, id));
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -782,6 +833,7 @@ mod tests {
             idle: 0,
             counted: 0,
             keep: false,
+            attempt: 0,
             database: None,
             from: None,
         }

@@ -2,10 +2,10 @@
 //! Every server here, and every program that works on a copy, runs without network. It still runs as our user and sees
 //! our files: this stops a copy from sending, replicating or archiving, not a determined attacker.
 
-use crate::{Database, Error, Result, err, processes, run, sync};
+use crate::{Database, Error, Result, err, processes, run, signal, sync, tied};
 use std::fs;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -72,20 +72,39 @@ fn isolated(c: &mut Command) -> Result<String> {
 }
 
 /// Every process of a server works in its data folder. Safer than the number in postmaster.pid, which after a restart
-/// of the machine can belong to anything.
-fn is_running(dir: &Path) -> Result<bool> {
+/// of the machine can belong to anything. If we cannot tell, that is an error: "stopped" allows copying and deleting.
+fn servers(dir: &Path) -> Result<Vec<i32>> {
     if !dir.try_exists()? {
-        return Ok(false);
+        return Ok(vec![]);
     }
     let dir = dir.canonicalize()?;
-    let is_server = |p: &Path| {
-        fs::read_link(p.join("cwd")).is_ok_and(|c| c == dir) && fs::read_to_string(p.join("comm")).is_ok_and(|c| c.trim() == "postgres")
-    };
-    Ok(!processes(is_server)?.is_empty())
+    let me = unsafe { libc::geteuid() };
+    let mut v = vec![];
+    for (pid, p) in processes()? {
+        let Some(name) = unless_gone(fs::read(p.join("comm")))? else { continue };
+        let Some(owner) = unless_gone(fs::metadata(&p))?.map(|m| m.uid()) else { continue };
+        // The kernel shows a process of ours that hides itself as root's.
+        if name != b"postgres\n" || (owner != me && owner != 0) {
+            continue;
+        }
+        let cwd =
+            unless_gone(fs::read_link(p.join("cwd"))).map_err(|e| Error(format!("cannot see where database server {pid} works: {e}")))?;
+        if cwd.is_some_and(|c| c == dir) {
+            v.push(pid);
+        }
+    }
+    Ok(v)
+}
+fn unless_gone<T>(r: io::Result<T>) -> Result<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn start(d: &Database, dir: &Path, sock: &Path) -> Result<()> {
-    if is_running(dir)? {
+    if !servers(dir)?.is_empty() {
         // Perhaps still starting, for a caller that was stopped half-way.
         for _ in 0..600 {
             if run(local(d, "pg_isready")?.arg("-q").arg("-h").arg(sock)).is_ok() {
@@ -117,15 +136,23 @@ pub fn start(d: &Database, dir: &Path, sock: &Path) -> Result<()> {
     })
 }
 
-/// Knows only the folder, which says which version it is.
+/// Returns only when nothing of the server is left.
 pub fn stop(dir: &Path) -> Result<()> {
-    if !is_running(dir)? {
-        return Ok(());
+    let mut asked = false;
+    for _ in 0..3000 {
+        let running = servers(dir)?;
+        if running.is_empty() {
+            return Ok(());
+        }
+        // Only the main process, and only if it is one of those. Without it the others end by themselves.
+        let main = fs::read_to_string(dir.join("postmaster.pid")).ok().and_then(|t| t.lines().next()?.trim().parse().ok());
+        if let Some(pid) = main.filter(|p| !asked && running.contains(p)) {
+            signal(pid, libc::SIGINT, |p| fs::read(p.join("comm")).is_ok_and(|c| c == b"postgres\n"));
+            asked = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let version = fs::read_to_string(dir.join("PG_VERSION"))?;
-    let mut c = Command::new(format!("/usr/lib/postgresql/{}/bin/pg_ctl", version.trim()));
-    run(c.args(["stop", "-s", "-w", "-m", "fast", "-D"]).arg(dir))?;
-    if is_running(dir)? { err(format!("the database server in {} does not stop", dir.display())) } else { Ok(()) }
+    err(format!("the database server in {} does not stop", dir.display()))
 }
 
 /// The folders a refresh may leave behind if it is interrupted.
@@ -178,10 +205,10 @@ pub fn prepare(d: &Database, seed: &Path, sock: &Path) -> Result<()> {
         };
         let mut roles = local(d, "pg_dumpall")?;
         roles.args(["--roles-only", "--no-role-passwords"]);
-        pipe(&mut on(roles), &mut into()?)?;
+        pipe(on(roles), into()?)?;
         let mut data = local(d, "pg_dump")?;
         data.args(["--create", "--clean", "--if-exists"]);
-        pipe(&mut on(data), &mut into()?)?;
+        pipe(on(data), into()?)?;
         run(on(local(d, "vacuumdb")?).args(["-q", "--analyze-only", "-h"]).arg(&new_sock))?;
         stop(&raw)?;
         check(d, &new_sock)?;
@@ -202,11 +229,14 @@ fn check(d: &Database, sock: &Path) -> Result<()> {
         .map_err(|e| Error(format!("the copy is damaged: {e}")))
 }
 
-fn pipe(from: &mut Command, to: &mut Command) -> Result<()> {
-    let mut a = from.stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
+fn pipe(mut from: Command, mut to: Command) -> Result<()> {
+    let mut a = tied(&mut from).stdin(Stdio::null()).stdout(Stdio::piped()).spawn()?;
     let out = a.stdout.take().ok_or_else(|| Error("no output".into()))?;
-    let b = to.stdin(out).stdout(Stdio::null()).stderr(Stdio::piped()).output()?;
+    let b = tied(&mut to).stdin(out).stdout(Stdio::null()).stderr(Stdio::piped()).output();
+    // It still holds the reading end. With that open, an export whose import failed would wait for ever.
+    drop(to);
     let a = a.wait()?;
+    let b = b?;
     if a.success() && b.status.success() {
         return Ok(());
     }

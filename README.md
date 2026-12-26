@@ -55,7 +55,7 @@ The live database is only read. `source` needs a role with `REPLICATION`.
 - **Done with a project?** Delete its `.toml`; the next sweep removes its prepared copies.
 - **Do your own backups.** The trash protects from mistakes, not from a broken disk.
 - **It counts as unused** when nothing that the agent started is still running, and nobody has a shell in there. A dev
-  server that an agent leaves behind keeps its copy, until a new attempt (`ensure --take-over`) ends it. Unused for an hour: its database
+  server that an agent leaves behind keeps its copy, until a new attempt (`ensure --attempt N`) ends it. Unused for an hour: its database
   server stops. For a day: it goes to the trash. `stelos sweep` does both; the Stellarc daemon runs it every hour.
 
 ### Tests

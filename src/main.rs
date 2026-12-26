@@ -8,9 +8,10 @@ const HELP: &str = "stelos: every agent its own copy of a repo and its database
   stelos doctor [--fix] [--user NAME] [--size GB] [--project PROJECT]...
                                                     check this machine; with --fix (root), set it up
   stelos refresh PROJECT [--repo | --database]      prepare fresh copies for new workspaces
-  stelos ensure PROJECT RUN [--from RUN] [--take-over]
+  stelos ensure PROJECT RUN [--from RUN] [--attempt N]
                                                     the workspace of this run, made or restored if needed; prints JSON.
-                                                    --take-over ends what an earlier attempt left running in it
+                                                    --attempt ends what earlier attempts left running, and refuses
+                                                    them from now on
   stelos renew RUN                                  still in use (unused for a day: to the trash)
   stelos keep RUN [--off]                           never move it to the trash by itself
   stelos discard RUN                                to the trash, for 14 days
@@ -33,8 +34,8 @@ impl Args {
         let mut it = std::env::args().skip(1);
         while let Some(x) = it.next() {
             match x.as_str() {
-                "--fix" | "--json" | "--off" | "--repo" | "--database" | "--take-over" | "--help" => a.flags.push(x),
-                "--user" | "--size" | "--from" | "--project" | "--root" => {
+                "--fix" | "--json" | "--off" | "--repo" | "--database" | "--help" => a.flags.push(x),
+                "--user" | "--size" | "--from" | "--attempt" | "--project" | "--root" => {
                     let v = it.next().ok_or_else(|| Error(format!("{x} needs a value")))?;
                     a.values.push((x, v));
                 }
@@ -86,7 +87,10 @@ fn go() -> Result<bool> {
         ["mount"] => doctor::mount(&root).map(|()| true),
         ["can-isolate"] => Ok(stelos::can_isolate()),
         ["refresh", p] => open()?.refresh(p, !a.flag("--database"), !a.flag("--repo")).map(|()| true),
-        ["ensure", p, run] => json(&open()?.ensure(p, run, a.value("--from"), a.flag("--take-over"))?),
+        ["ensure", p, run] => {
+            let attempt = a.value("--attempt").map(|n| n.parse().map_err(|_| Error("--attempt is a whole number".into()))).transpose()?;
+            json(&open()?.ensure(p, run, a.value("--from"), attempt)?)
+        }
         ["renew", run] => json(&open()?.renew(run)?),
         ["keep", run] => json(&open()?.keep(run, !a.flag("--off"))?),
         ["discard", run] => json(&open()?.discard(run)?),
