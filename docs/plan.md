@@ -1,6 +1,6 @@
 # StellarOS plan
 
-Status: proposal, 26 Dec 2026. The first piece of phase 1, [`stellaros`](../README.md), exists; the rest is plan. Reviewed three times by a model
+Status: proposal, 26 Dec 2026. What exists of [`stellaros`](../README.md) is `check` and `setup`; the rest is plan. Reviewed three times by a model
 from another family. Each round ended in "reject"; the findings are worked in, and the fixes from the last round
 were not reviewed again.
 Read with the [t3os study](t3os-study.md) and the [storage spike](storage-spike.md). Words in **bold**
@@ -9,7 +9,8 @@ at first use are in the [glossary](#glossary).
 ## Changed on 27 Dec 2026
 
 The owner drew the line between StellarOS and Stellarc differently. **Where the rest of this plan says otherwise, this
-section counts.** The parts about resources, branches and workspaces move to Stellarc together with their code.
+section counts.** The parts about resources, branches and workspaces belong to Stellarc now. Their code moved
+there on 27 Dec 2026, to `apps/stellarc-node/workspaces`.
 
 - **`stellaros` sets up a machine, then exits.** It is one small Rust program with a text interface, and plain commands
   for scripts. It checks the machine, says which disks can be wiped and why, installs dependencies, and sets up storage,
