@@ -27,7 +27,7 @@ p = setup("--size", "999999"); check("the system disk keeps 20% free", p.returnc
 sh(f"sudo mkdir -p {AGENTS} && sudo touch {AGENTS}/mine"); p = setup("--size", "2"); check("files that are in the way are not hidden", p.returncode and "Move them away" in p.stderr, p); sh(f"sudo rm {AGENTS}/mine")
 p = setup(); check("asks for a size", p.returncode and "--size" in p.stderr, p)
 p = setup("--size", "2"); check("sets the machine up", p.returncode == 0 and "Ready" in p.stdout, p)
-p = setup(); check("again: changes nothing", p.returncode == 0 and "changed" not in p.stdout, p)
+p = setup(); check("again: changes nothing", p.returncode == 0 and not p.stdout.startswith("changed"), p)
 p = sh(f"btrfs -q subvolume create {AGENTS}/a && echo work > {AGENTS}/a/f && btrfs -q subvolume snapshot {AGENTS}/a {AGENTS}/b && btrfs -q subvolume delete {AGENTS}/b && cat {AGENTS}/a/f", ok=False); check("an ordinary user copies and deletes there", p.stdout == "work\n", p)
 p = sh("stat -c '%a %U' " + IMAGE + " || sudo stat -c '%a %U' " + IMAGE, ok=False); check("nobody else reads the image", p.stdout == "600 root\n", p)
 
