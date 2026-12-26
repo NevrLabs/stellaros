@@ -35,9 +35,18 @@ p = sh("stat -c '%a %U' " + IMAGE + " || sudo stat -c '%a %U' " + IMAGE, ok=Fals
 
 # as after a restart: nothing mounted, nothing attached, the service starts
 sh(f"sudo systemctl stop stellaros-storage; sudo umount {AGENTS}; sudo losetup -j {IMAGE} | cut -d: -f1 | xargs -r sudo losetup -d"); p = sh(f"{BIN} check", ok=False); check("not mounted: not ready", p.returncode and "no btrfs" in p.stdout, p)
+sh(f"sudo touch {AGENTS}/stray"); p = sh("sudo systemctl start stellaros-storage", ok=False); check("the service hides no files either", p.returncode and sh(f"ls {AGENTS}").stdout == "stray\n", p); sh(f"sudo rm {AGENTS}/stray")
 sh("sudo systemctl start stellaros-storage"); p = sh(f"{BIN} check && cat {AGENTS}/a/f", ok=False); check("the service brings it back, with the work in it", p.returncode == 0 and p.stdout.endswith("work\n"), p)
 before = sh(f"stat -c %b {IMAGE}").stdout; sh(f"sudo fstrim {AGENTS}", ok=False); after = sh(f"stat -c %b {IMAGE}"); check("a disk clean-up inside gives no reserved space away", after.stdout == before, after)
 
 loop = sh(f"findmnt -no SOURCE {AGENTS}").stdout.strip().removeprefix("/dev/"); sh(f"sudo losetup --list | grep -q {loop} && sudo fallocate -p -o 1800M -l 64M {IMAGE}"); check("lost space is noticed", level("image") == "fail", p)
 p = setup(); check("and taken back", p.returncode == 0 and level("image") == "ok", p)
-sh("sudo systemctl is-enabled stellaros-storage"); print("all passed")
+p = sh(f"cat {AGENTS}/a/f && sudo btrfs scrub start -B {AGENTS}", ok=False); check("with nothing damaged", p.returncode == 0 and p.stdout.startswith("work\n"), p)
+sh(f"sudo cp --reflink=auto {IMAGE} {IMAGE}.copy"); shared = "shared" in sh(f"sudo filefrag -v {IMAGE}").stdout; p = sh(f"sudo {BIN} check", ok=False); check(f"a copy that shares its space is noticed (this disk can: {shared})", shared == ("shares its space" in p.stdout), p); sh(f"sudo rm {IMAGE}.copy")
+sh("sudo systemctl is-enabled stellaros-storage")
+
+# a btrfs disk of your own instead
+sh(f"sudo systemctl disable --now stellaros-storage; sudo umount {AGENTS}; sudo losetup -j {IMAGE} | cut -d: -f1 | xargs -r sudo losetup -d; sudo rm {IMAGE}; truncate -s 1G /var/tmp/own && mkfs.btrfs -q /var/tmp/own && sudo mount -o loop /var/tmp/own {AGENTS}")
+p = setup("--size", "2"); check("your own disk: --size is refused, not ignored", p.returncode and "cannot limit" in p.stderr, p)
+p = setup(); check("your own disk is used as it is", p.returncode == 0 and not os.path.exists(IMAGE) and os.stat(AGENTS).st_uid == os.getuid(), p)
+print("all passed")

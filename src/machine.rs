@@ -273,7 +273,13 @@ fn image_check(l: &str) -> Check {
     }
     let reserved = is_reserved();
     match (reserved, block == "0") {
-        (true, true) => ok("image", "space reserved, and protected from disk clean-up"),
+        (true, true) if is_root() => {
+            ok("image", "space reserved, and protected from disk clean-up")
+        }
+        (true, true) => ok(
+            "image",
+            "protected from disk clean-up. Only root can see whether a copy shares its space: sudo stellaros check",
+        ),
         (true, false) => bad(
             "image",
             Level::Fail,
@@ -436,12 +442,15 @@ pub fn setup(user: &str, size_gb: Option<u64>) -> Result<Vec<String>> {
 
     // On a system disk with btrfs, a folder is all it takes.
     fs::create_dir_all(AGENTS)?;
+    if fs_type() == "btrfs" && !Path::new(IMAGE).exists() && size_gb.is_some() {
+        return err(format!(
+            "{AGENTS} is on btrfs already ({}), so --size cannot limit what agents take. If that is fine, leave it out",
+            mounted("SOURCE")
+        ));
+    }
     if fs_type() != "btrfs" || Path::new(IMAGE).exists() {
-        // Mounting over them would hide them.
-        if fs_type() != "btrfs" && fs::read_dir(AGENTS)?.next().is_some() {
-            return err(format!(
-                "there are files in {AGENTS}, and it is not on btrfs. Move them away first"
-            ));
+        if fs_type() != "btrfs" {
+            nothing_in_the_way()?;
         }
         if !Path::new(IMAGE).exists() {
             let Some(size) = size_gb else {
@@ -451,10 +460,11 @@ pub fn setup(user: &str, size_gb: Option<u64>) -> Result<Vec<String>> {
             done.push(format!("reserved {size} GB in {IMAGE}"));
         }
         // The service below runs this program as root, so it must be a copy that only root can change.
-        let me = std::env::current_exe()?;
-        if me != Path::new(INSTALLED) && fs::read(&me)? != fs::read(INSTALLED).unwrap_or_default() {
+        // And the one that is running, not what has its name by now.
+        let me = "/proc/self/exe";
+        if fs::read(me)? != fs::read(INSTALLED).unwrap_or_default() {
             let tmp = format!("{INSTALLED}.new");
-            fs::copy(&me, &tmp)?;
+            fs::copy(me, &tmp)?;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
             fs::rename(&tmp, INSTALLED)?;
             done.push(format!("installed {INSTALLED}"));
@@ -524,6 +534,16 @@ fn make_image(size_gb: u64) -> Result<()> {
     Ok(fs::rename(tmp, IMAGE)?)
 }
 
+/// Mounting over files would hide them.
+fn nothing_in_the_way() -> Result<()> {
+    if fs::read_dir(AGENTS)?.next().is_some() {
+        return err(format!(
+            "there are files in {AGENTS}, and it is not on btrfs. Move them away first"
+        ));
+    }
+    Ok(())
+}
+
 /// Attaches the image. Its protection from disk clean-up belongs to the attachment, so it is set here every time.
 pub fn mount() -> Result<()> {
     if !is_root() {
@@ -541,16 +561,12 @@ pub fn mount() -> Result<()> {
                 mounted("SOURCE")
             ));
         }
-        None => run(Command::new("losetup").args([
-            "--find",
-            "--show",
-            "--nooverlap",
-            "--direct-io=on",
-            IMAGE,
-        ]))
-        .or_else(|_| {
-            run(Command::new("losetup").args(["--find", "--show", "--nooverlap", IMAGE]))
-        })?,
+        None => {
+            nothing_in_the_way()?;
+            let attach = ["--find", "--show", "--nooverlap", IMAGE];
+            run(Command::new("losetup").arg("--direct-io=on").args(attach))
+                .or_else(|_| run(Command::new("losetup").args(attach)))?
+        }
     };
     let block =
         PathBuf::from(device.replacen("/dev", "/sys/block", 1)).join("queue/discard_max_bytes");
