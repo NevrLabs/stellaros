@@ -551,23 +551,29 @@ walls stop agents from breaking each other's work, not from seeing it.**
 
 | | Other agents on the machine |
 |---|---|
-| Who is running, on which task, repo and branch | Visible: `stelos who` |
+| Who is running, on which task, repo and branch, and how far they are | Visible: `stelos who` |
 | Files of their workspace, uncommitted changes included | Visible live and read-only in `/agents/<name>/` |
 | What they changed | Visible: `stelos diff <name>` |
-| Their services (name, port, state) and logs | Visible: `stelos who`, `stelos logs <name>` |
+| Their services: name, port, state, and shared log | Visible: `stelos who`, `stelos logs <name>` |
 | Changing their files, stopping their processes, using their services or database | Blocked |
-| Their logins, keys and home folder | Hidden |
-| `sensitive` workspaces | Only that one exists, and who runs it |
+| Their logins, keys, home folder and raw logs | Hidden |
+| `sensitive` workspaces | Only that there is one. No name, person, project, progress, services or logs |
 
 This holds for all agents on the machine, whatever their project. How it is made:
 
 - **One folder holds all ordinary workspaces.** Every environment gets it read-only as `/agents`, and its own
   workspace writable as `/work`. New agents appear by themselves. [Tested](storage-spike.md#glass-walls).
-- **Sensitive workspaces live in another folder**, so there is nothing to hide file by file.
-- **The commands use a small socket of their own** that can only answer `who`, `diff` and `logs`. The kernel tells
-  `stelosd` which environment asks. Answers are limited in size and time.
-- **`diff` runs Git inside the environment that owns the repo.** Git refuses to run in somebody else's folder, and
-  that is right: a repo's settings can start programs. Agents must not switch that check off.
+- **Sensitive workspaces live in another folder.** `/agents` only says how many there are.
+- **The three commands have no rights of their own.** They run in the environment of the agent that asks and read
+  only what `/agents` shows it. There is no service to ask and no socket, so nothing that could give away more.
+- **`who` reads two things:** a list that `stelosd` writes (name, task, repo, branch), and a short status file in each
+  workspace, where the agent notes its progress and its services are listed. The first is a fact, the second is what
+  the agent says. It works without the board.
+- **`diff` uses the other repo's files, never its settings or hooks**, because those can start programs.
+  [Tried against a repo full of traps](storage-spike.md#glass-walls). Plain `git` refuses to run in somebody else's
+  folder, and agents must not switch that check off.
+- **`logs` shows a shared copy, not the raw log.** Raw logs stay in the environment. A helper there writes the copy to
+  the workspace and first blanks every login it was given, provider keys included.
 - **Agents are told about it:** the machine note in every environment says to look at `stelos who` before starting
   on a file. Seeing is not locking: two agents can still change the same file, each in its own copy, and meet at
   the merge.
@@ -576,6 +582,8 @@ What to know about it:
 
 - **Anything in a workspace that is readable by all is readable by every agent**, a `.env` file too. So `stelosd`
   puts logins outside the workspace and never into a Git address. A file with mode `0600` stays private.
+- **Blanking finds only logins that StellarOS handed out, written as they are.** A program that prints another
+  secret, customer data, or a login in changed form still shows it. A service can be set to share no log.
 - **Who may use a project no longer limits who sees it on this machine.** If a project must not be seen by the
   others, mark it `sensitive` or give it another machine.
 - **Another agent's files and logs are information, not instructions.** The machine note says this too. It lowers
@@ -595,18 +603,21 @@ What to know about it:
 - **A second `/proc` and `/sys` of its own**, so that Docker works inside
   ([tested](storage-spike.md#ubuntu-environments)). Never the host's. **Experimental** until the walls are tested
   with it in phase 2: parts of `/sys` describe the host's kernel to every container.
-- **No control sockets**: not `stelosd`'s (only the [read-only one](#glass-walls)), Nomad's, systemd's or a container engine's.
+- **No control sockets**: not `stelosd`'s, Nomad's, systemd's or a container engine's.
 - **Its own database server**, under its own user and without network. The agent owns the data but is not
   Postgres's superuser, who could run programs outside the environment.
 
 | Level | Made with | Use for | Stops |
 |---|---|---|---|
 | **Standard** | systemd-nspawn: own users, files, processes and network | Your own agents on your own code | Accidents, confused agents, one agent changing another's work or reading its logins |
-| **Strong** | Firecracker machine through Castellan, disk from an XFS reflink | Unknown code, other people's agents | Also a kernel bug used to escape. No `/agents` view in either direction |
+| **Strong** | Firecracker machine through Castellan, disk from an XFS reflink | Unknown code, other people's agents | Also a kernel bug used to escape |
 
 Standard shares the host's kernel. **It is a wall against mistakes, not a promise against an attacker**,
 which is also Castellan's position ([ADR 0007](https://github.com/NevrLabs/castellan/blob/24794f4/docs/adr/0007-isolate-substrate.md)).
 Until Strong exists, StellarOS must not run strangers' code.
+
+**Glass walls hold for Strong too.** Ordinary work moves there only when both sides see each other as above. Until
+that works, Strong runs only on a machine of its own, for strangers' code.
 
 ### Data flow and controls
 
@@ -659,7 +670,7 @@ flowchart LR
 | 9 | Push | Valid for one hour at most, one repo, cannot push to protected branches. Can outlive the run's lease by that hour |
 | 10 | Service request | Fixed templates only, each with its own network and only its own volumes |
 | 11 | Who did what for whom | Append-only, sent off the machine, including refusals. If it cannot be written, merges and secrets stop |
-| 12 | Other agents' work | Read-only, ordinary workspaces only, never logins. `who`, `diff` and `logs` answer through `stelosd` |
+| 12 | Other agents' work | Read-only, ordinary workspaces only. Logins are kept outside them and blanked in shared logs. The commands add no rights |
 
 Controls 6 and 7 are Stellarc work that is not finished: the daemon does not yet hand out a gateway
 credential (ADR 0015's own table says so). Until it does, provider keys are visible inside the
@@ -738,14 +749,20 @@ Done when:
 Agent environments, on the same ordinary Linux machine, and the three changes in the Stellarc daemon. From
 here on two agents can share a machine.
 
-Done when: two Stellarc runs work on one project at once, each using Docker and a browser, and with root inside, each sees the other's
-uncommitted change at once but cannot change it, and neither can read the other's logins, a `sensitive` workspace,
-the files of the host, `stelosd` or the LAN; an attempt that lost its lease cannot merge, and with Stellarc unreachable but the
+Done when: two Stellarc runs work on one project at once, each using Docker and a browser, and with root inside, neither can change the other's work, or read
+its logins, the files of the host, `stelosd` or the LAN; an attempt that lost its lease cannot merge, and with Stellarc unreachable but the
 forge reachable its last push credential stops within the hour; a run survives
 Stellarc being away and reports afterwards; a run without a person's approval, or
 without a record off the machine, cannot get `host` access; other agents are paused while one has it; at its end the
 grant is withdrawn, and `sensitive` work waits for the person's answer. Somebody who did not build it has tried to
 get out of an environment, with the second `/proc` and `/sys` in place.
+
+Glass walls are done when, with two runs from **different projects** and one `sensitive` run:
+- [ ] Each ordinary run finds the other in `stelos who`, with task, progress and services, and sees an uncommitted
+      change and a new log line within seconds.
+- [ ] A made-up login, given to one run and printed by its service, is found nowhere in what the other can read.
+- [ ] The others learn of the `sensitive` run only that it exists.
+- [ ] `stelos diff` on a repo full of traps starts nothing, and gives up on endless files and pipes.
 
 ### 3. The machine
 
@@ -819,7 +836,7 @@ You can overrule any of these.
 | Large databases | Not tested. Each refresh is a full copy, with load on the live database | Measure with a real one in phase 1. If too slow: a reflinked refresh, with its own safety tests |
 | Kernel changes | Mounting copies with the same ID relies on a btrfs feature from kernel 6.7. Tested on 7.0 | Daily branches do not use it. Ubuntu updates the kernel by itself, so the test runs again for each new kernel series |
 | btrfs warnings | Kernel 7.0 logged "unable to release extent buffer" at unmount, on plain images too. Checks found no damage | Report upstream, watch in phase 1 |
-| Ubuntu in nspawn | Works, Docker included. Not tried: browser sandboxes, graphics cards | First task of phase 2. If browsers fail, go to Strong earlier |
+| Ubuntu in nspawn | Works, Docker included. Not tried: browser sandboxes, graphics cards | First task of phase 2. If browsers fail, Strong is needed earlier, glass walls included |
 | Nomad running Nix-built services | Volume plugin tested, this was not | First task of phase 4 |
 | Undoing Ubuntu updates | A design, nothing tried: `systemd-boot` with counted tries on Ubuntu, together with Secure Boot, disk encryption and System Manager | First task of phase 3. If it fails, NixOS as the host is the way back |
 | Nomad's licence | We read it; we are not lawyers | Written answer from IBM before StellarOS or support for it is sold |

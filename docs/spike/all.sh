@@ -12,4 +12,5 @@ python3 spike.py full 1      > full2.log 2>&1
 python3 spike.py extents     > extents.log 2>&1
 python3 spike.py perf 3 30   > perf.log 2>&1
 for t in trim place env docker glass; do python3 agent.py $t > $t.log 2>&1; done
+bash peer-diff.sh > peer-diff.log 2>&1
 for t in warn many stale nomad pipe; do bash $t.sh > $t.log 2>&1; done

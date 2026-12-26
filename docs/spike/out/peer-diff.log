@@ -1,0 +1,6 @@
+ok: plain git in this repo does spring the trap
+ok: shows the uncommitted change
+ok: shows the new file
+ok: no trap sprung
+ok: file without read rights not shown
+ok: the other repo is unchanged
