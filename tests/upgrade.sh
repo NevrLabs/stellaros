@@ -64,10 +64,10 @@ for v in "$@"; do
 
   if [ "$v" = 12 ]; then
     # a valid, empty package source that only knows bookworm
-    on 'mkdir -p /tmp/r/dists/bookworm/main/binary-amd64 && cd /tmp/r/dists/bookworm && : >main/binary-amd64/Packages && printf "Origin: other\nSuite: bookworm\nCodename: bookworm\nArchitectures: amd64\nComponents: main\nDate: %s\nSHA256:\n %s 0 main/binary-amd64/Packages\n" "$(date -Ru)" "$(sha256sum </dev/null | cut -d" " -f1)" >Release; echo "deb [trusted=yes] file:/tmp/r bookworm main" | sudo tee /etc/apt/sources.list.d/other.list >/dev/null; sudo apt-get update -o APT::Update::Error-Mode=any'  >"$d/log" 2>&1 || fail "the test's own package source" "$(cat "$d/log")"
+    on 'mkdir -p /tmp/r/dists/bookworm/main/binary-amd64 && cd /tmp/r/dists/bookworm && : >main/binary-amd64/Packages && printf "Origin: other\nSuite: bookworm\nCodename: bookworm\nArchitectures: amd64\nComponents: main\nDate: %s\nSHA256:\n %s 0 main/binary-amd64/Packages\n" "$(date -Ru)" "$(sha256sum </dev/null | cut -d" " -f1)" >Release; echo "deb [trusted=yes] file:/tmp/r bookworm main" | sudo tee /tmp/r/other.list >/dev/null; sudo ln -s /tmp/r/other.list /etc/apt/sources.list.d/other.list; sudo apt-get update -o APT::Update::Error-Mode=any'  >"$d/log" 2>&1 || fail "the test's own package source" "$(cat "$d/log")"
     out=$(on 'sudo ./stellaros upgrade --yes' 2>&1) && fail "a source without the next release" "$out"
     if [[ $out == *"restart first"* ]]; then restart; out=$(on 'sudo ./stellaros upgrade --yes' 2>&1) && fail "a source without the next release" "$out"; fi
-    [[ $out == *"has nothing for trixie yet"* ]] || fail "it says which source" "${out: -3000}"
+    [[ $out == *"has nothing for trixie yet"* ]] && on 'grep -q bookworm /tmp/r/other.list' || fail "it says which source" "${out: -3000}"
     on 'grep -rqw bookworm /etc/apt/sources.list.d && ! grep -rqw trixie /etc/apt && grep -q "VERSION_ID=\"12\"" /etc/os-release && ./stellaros check | grep -q "can go to 13"' || fail "it is put back" "${out: -3000}"
     # as after a power cut right after the sources were changed
     on 'sudo mkdir /var/lib/stellaros/apt-sources-bookworm && sudo cp -a /etc/apt/sources.list.d /var/lib/stellaros/apt-sources-bookworm/ && sudo sed -i "s/bookworm/trixie/g" /etc/apt/sources.list.d/*'
@@ -76,9 +76,9 @@ for v in "$@"; do
     good "a power cut before the upgrade: the next try puts the sources back first"
     on 'sudo rm /etc/apt/sources.list.d/other.list'
     # a setting that keeps the old release
-    on 'printf "Package: *\nPin: release n=bookworm\nPin-Priority: 900\n" | sudo tee /etc/apt/preferences.d/keep >/dev/null'
+    on 'printf "Package: *\nPin: release n=trixie\nPin-Priority: -1\n" | sudo tee /etc/apt/preferences.d/keep >/dev/null'
     out=$(on 'sudo ./stellaros upgrade --yes' 2>&1) && fail "a pinned release" "${out: -3000}"
-    [[ $out == *"keeps this machine at bookworm"* ]] && on '! grep -rqw trixie /etc/apt && sudo rm /etc/apt/preferences.d/keep' || fail "a pinned release" "${out: -3000}"
+    [[ $out == *"keeps this machine at bookworm"* ]] && on '! grep -rqw trixie /etc/apt/sources.list.d && sudo rm /etc/apt/preferences.d/keep' || fail "a pinned release" "${out: -3000}"
     good "a setting that keeps the old release: stops, and puts everything back"
     good "a package source without the next release: stops, and puts everything back"
   fi

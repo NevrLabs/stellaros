@@ -38,8 +38,10 @@ if [ -e "$OLD" ] && [ ! -e "$UNFINISHED" ]; then
 fi
 
 echo "== 1 of 3: every update for the release that is here now"
-dpkg --configure -a
+# After an interruption the first can fail for want of a package that only the second brings.
+dpkg --configure -a || true
 get -f install
+dpkg --configure -a
 get update
 get full-upgrade
 if [ ! -e "$UNFINISHED" ] && [ -e "$RESTART" ]; then
@@ -55,15 +57,16 @@ if [ "$DISTRO" = ubuntu ]; then
     do-release-upgrade -f DistUpgradeViewNonInteractive || true
     if [ "$(is)" != "$TO" ]; then
       # It puts everything back if it cannot start.
-      grep -rqsw "$TO_NAME" /etc/apt/sources.list /etc/apt/sources.list.d || rm "$UNFINISHED"
+      grep -rqs "^[^#]*\b$TO_NAME\b" /etc/apt/sources.list /etc/apt/sources.list.d || rm "$UNFINISHED"
       echo "== Ubuntu's upgrade did not get through. Its own log: /var/log/dist-upgrade/main.log"
       exit 1
     fi
   fi
 elif [ ! -e "$UNFINISHED" ]; then
   # A source without the new release stops this here, with nothing changed.
+  # -L: a source can be a link, and then the file behind it is what changes.
   rm -rf "$OLD.new" && mkdir "$OLD.new"
-  for f in /etc/apt/sources.list /etc/apt/sources.list.d; do [ ! -e "$f" ] || cp -a "$f" "$OLD.new"; done
+  for f in /etc/apt/sources.list /etc/apt/sources.list.d; do [ ! -e "$f" ] || cp -aL "$f" "$OLD.new"; done
   mv "$OLD.new" "$OLD" && sync
   find /etc/apt/sources.list /etc/apt/sources.list.d \( -name '*.list' -o -name '*.sources' \) \
     -exec sed -i --follow-symlinks "s/\b$FROM_NAME\b/$TO_NAME/g" {} + 2>/dev/null || true
