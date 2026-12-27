@@ -28,6 +28,15 @@ export HOME=/root LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSP
 get() { apt-get -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"; }
 is() { (. /etc/os-release; echo "$VERSION_ID"); }
 
+mark() { echo "$TO" >"$UNFINISHED.new"; mv "$UNFINISHED.new" "$UNFINISHED"; sync; }
+OLD=/var/lib/stellaros/apt-sources-$FROM_NAME
+put_back() { cp -a "$OLD/." /etc/apt/; sync; rm -rf "$OLD"; }
+
+if [ -e "$OLD" ] && [ ! -e "$UNFINISHED" ]; then
+  echo "== The last try stopped before it upgraded anything. Its package sources are put back."
+  put_back
+fi
+
 echo "== 1 of 3: every update for the release that is here now"
 dpkg --configure -a
 get -f install
@@ -42,7 +51,7 @@ echo "== 2 of 3: to $DISTRO $TO"
 if [ "$DISTRO" = ubuntu ]; then
   if [ "$(is)" != "$TO" ]; then
     get install ubuntu-release-upgrader-core
-    echo "$TO" >"$UNFINISHED"
+    mark
     do-release-upgrade -f DistUpgradeViewNonInteractive || true
     if [ "$(is)" != "$TO" ]; then
       # It puts everything back if it cannot start.
@@ -53,22 +62,26 @@ if [ "$DISTRO" = ubuntu ]; then
   fi
 elif [ ! -e "$UNFINISHED" ]; then
   # A source without the new release stops this here, with nothing changed.
-  old=/var/lib/stellaros/apt-sources-$FROM_NAME
-  rm -rf "$old" && mkdir "$old"
-  cp -a /etc/apt/sources.list /etc/apt/sources.list.d "$old" 2>/dev/null || true
-  back() { cp -a "$old/." /etc/apt/; get update || true; echo "== $1 Nothing was upgraded."; exit 1; }
+  rm -rf "$OLD.new" && mkdir "$OLD.new"
+  for f in /etc/apt/sources.list /etc/apt/sources.list.d; do [ ! -e "$f" ] || cp -a "$f" "$OLD.new"; done
+  mv "$OLD.new" "$OLD" && sync
   find /etc/apt/sources.list /etc/apt/sources.list.d \( -name '*.list' -o -name '*.sources' \) \
     -exec sed -i --follow-symlinks "s/\b$FROM_NAME\b/$TO_NAME/g" {} + 2>/dev/null || true
-  get -o APT::Update::Error-Mode=any update || back "A package source above has nothing for $TO_NAME yet. Switch it off in /etc/apt, then run this again."
-  apt-cache policy | grep -q "n=$TO_NAME" || back "No package source offers $TO_NAME."
-  echo "$TO" >"$UNFINISHED"
+  stop() { put_back; get update || true; echo "== $1 Nothing was upgraded."; exit 1; }
+  get -o APT::Update::Error-Mode=any update || stop "A package source above has nothing for $TO_NAME yet. Switch it off in /etc/apt, then run this again."
+  apt-cache policy base-files | grep -q "Candidate: $TO" || stop "Something in /etc/apt keeps this machine at $FROM_NAME."
+  mark
   get upgrade --without-new-pkgs
   get full-upgrade
 fi
 
 echo "== 3 of 3: is it complete?"
 get full-upgrade
-[ "$(is)" = "$TO" ] && [ -z "$(dpkg --audit)" ]
+if [ "$(is)" != "$TO" ] || [ -n "$(dpkg --audit)" ]; then
+  echo "== Not complete: this is $(is), not $TO, or packages are half installed:"
+  dpkg --audit
+  exit 1
+fi
 rm "$UNFINISHED"
 touch "$RESTART"
 "#;
@@ -183,15 +196,20 @@ pub fn upgrade(yes: bool) -> Result<()> {
                 held.replace('\n', ", ")
             ));
         }
-        for (folder, need) in [("/usr", 5 * GB), ("/var", 5 * GB), ("/boot", GB * 3 / 10)] {
-            let (free, _) = space(Path::new(folder))?;
-            if free < need {
-                return err(format!(
-                    "{folder} has {:.1} GB free, and an upgrade needs {:.1}",
-                    free as f64 / GB as f64,
-                    need as f64 / GB as f64
-                ));
+    }
+    for (folder, need) in [("/usr", 5 * GB), ("/var", 5 * GB), ("/boot", GB * 3 / 10)] {
+        let (free, _) = space(Path::new(folder))?;
+        if free < need {
+            let short = format!(
+                "{folder} has {:.1} GB free, and a whole upgrade needs {:.1}",
+                free as f64 / GB as f64,
+                need as f64 / GB as f64
+            );
+            if unfinished.is_empty() {
+                return err(short);
             }
+            // The rest may need less, and halfway is the worst place to be stuck.
+            println!("Careful: {short}. If this stops again, make room first.\n");
         }
     }
     if !yes {
