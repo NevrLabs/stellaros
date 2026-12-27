@@ -11,6 +11,14 @@ ssh-keygen -q -t ed25519 -N '' -f "$d/key"
 on() { ssh -q -i "$d/key" -p 22998 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ServerAliveInterval=15 tester@127.0.0.1 "$@"; }
 up() { for _ in $(seq 90); do on true 2>/dev/null && return; sleep 4; done; echo "FAIL the machine does not answer"; tail -30 "$d/console"; exit 1; }
 restart() { local old; old=$(on cat /proc/sys/kernel/random/boot_id); on sudo reboot || true; for _ in $(seq 90); do sleep 4; [ "$(on cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo "$old")" = "$old" ] || return 0; done; echo "FAIL it did not come back"; tail -30 "$d/console"; exit 1; }
+# Kills the upgrade while it replaces packages, then runs it again.
+interrupt() {
+  for _ in $(seq 200); do on 'test -e /var/lib/stellaros/upgrading-to && pgrep -x dpkg >/dev/null' && break; sleep 3; done
+  sleep 20; on 'sudo systemctl kill -s KILL stellaros-upgrade'; sleep 3
+  on './stellaros check || true' | grep "not complete" >/dev/null || fail "an interrupted upgrade is noticed" "$(on './stellaros check || true')"
+  on 'sudo ./stellaros upgrade --yes' >"$d/log" 2>&1 || true
+  good "killed halfway: noticed, and run again"
+}
 good() { echo "ok   $1"; }
 fail() { echo "FAIL $1"; shift; printf '%s\n' "$@"; exit 1; }
 
@@ -26,7 +34,7 @@ for v in "$@"; do
   echo "instance-id: t$v" >"$d/meta-data"
   (cd "$d" && genisoimage -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data)
   kvm -machine q35 -cpu host -smp 2 -m 3072 -display none -serial "file:$d/console" \
-    -drive "file=$d/disk,if=virtio,cache=unsafe,discard=unmap" -drive "file=$d/seed.iso,media=cdrom,readonly=on" \
+    -drive "file=$d/disk,if=virtio,cache=unsafe,discard=unmap" -drive "file=$d/seed.iso,if=virtio,format=raw,readonly=on" \
     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:22998-:22 -device virtio-net-pci,netdev=n0 &
   vm=$!
   up; on cloud-init status --wait >/dev/null || true
@@ -39,10 +47,11 @@ for v in "$@"; do
   good "asks before it starts"
 
   if [ "$v" = 12 ]; then
-    on 'echo "deb http://deb.debian.org/debian-nothing bookworm main" | sudo tee /etc/apt/sources.list.d/other.list >/dev/null; sudo sed -i "s/^/# /" /etc/apt/sources.list.d/other.list'
-    on 'mkdir -p /tmp/r/dists/bookworm && cd /tmp/r/dists/bookworm && printf "Origin: other\nSuite: bookworm\nCodename: bookworm\nDate: %s\n" "$(date -Ru)" >Release; echo "deb [trusted=yes] file:/tmp/r bookworm main" | sudo tee /etc/apt/sources.list.d/other.list >/dev/null'
+    # a valid, empty package source that only knows bookworm
+    on 'mkdir -p /tmp/r/dists/bookworm/main/binary-amd64 && cd /tmp/r/dists/bookworm && : >main/binary-amd64/Packages && printf "Origin: other\nSuite: bookworm\nCodename: bookworm\nArchitectures: amd64\nComponents: main\nDate: %s\nSHA256:\n %s 0 main/binary-amd64/Packages\n" "$(date -Ru)" "$(sha256sum </dev/null | cut -d" " -f1)" >Release; echo "deb [trusted=yes] file:/tmp/r bookworm main" | sudo tee /etc/apt/sources.list.d/other.list >/dev/null; sudo apt-get update -o APT::Update::Error-Mode=any'  >"$d/log" 2>&1 || fail "the test's own package source" "$(cat "$d/log")"
     out=$(on 'sudo ./stellaros upgrade --yes' 2>&1) && fail "a source without the next release" "$out"
     if [[ $out == *"restart first"* ]]; then restart; out=$(on 'sudo ./stellaros upgrade --yes' 2>&1) && fail "a source without the next release" "$out"; fi
+    [[ $out == *"has nothing for trixie yet"* ]] || fail "it says which source" "${out: -3000}"
     on 'grep -rqw bookworm /etc/apt/sources.list.d && ! grep -rqw trixie /etc/apt && grep -q "VERSION_ID=\"12\"" /etc/os-release && ./stellaros check | grep -q "can go to 13"' || fail "it is put back" "${out: -3000}"
     on 'sudo rm /etc/apt/sources.list.d/other.list'
     good "a package source without the next release: stops, and puts everything back"
@@ -56,13 +65,16 @@ for v in "$@"; do
       timeout 100 ssh -q -i "$d/key" -p 22998 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null tester@127.0.0.1 'sudo ./stellaros upgrade --yes' >"$d/log" 2>&1 && code=0 || code=$?
       if [ $code = 124 ]; then
         cut=1
-        on './stellaros check' | grep -q "being upgraded" || fail "goes on without the connection" "$(tail -30 "$d/log")"
+        on './stellaros check || true' | grep "being upgraded" >/dev/null || fail "goes on without the connection" "$(tail -30 "$d/log")"
         good "goes on when the connection drops"
+        [ "$v" != 12 ] || interrupt
         while on 'systemctl show -p ActiveState --value stellaros-upgrade | grep -q "^activ"'; do sleep 10; done
         on 'sudo journalctl -ocat -u stellaros-upgrade' >"$d/log" 2>/dev/null || true
       fi
     else
-      on 'sudo ./stellaros upgrade --yes' >"$d/log" 2>&1 || true
+      on 'sudo ./stellaros upgrade --yes' >"$d/log" 2>&1 & job=$!
+      [ "$from" != 24.04 ] || interrupt
+      wait $job || true
     fi
     now=$(on '. /etc/os-release; echo $VERSION_ID'); check=$(on './stellaros check || true')
     [[ $check == *"restart"* && $check != *"not complete"* ]] || fail "$from: upgrade" "$check" "$(tail -60 "$d/log")"

@@ -17,6 +17,8 @@ const RELEASES: [(&str, &str, &str, Option<&str>); 5] = [
 const JOB: &str = "stellaros-upgrade.service";
 /// Holds the release an upgrade goes to, from its first change until it is complete.
 const UNFINISHED: &str = "/var/lib/stellaros/upgrading-to";
+/// The script, in a file of root's: on a command line, systemd would replace the variables in it.
+const SCRIPT_FILE: &str = "/var/lib/stellaros/upgrade.sh";
 const RESTART: &str = "/run/reboot-required";
 
 /// Runs apart from the terminal, so a lost connection does not stop it. Can be repeated: it goes on where it stopped.
@@ -37,7 +39,6 @@ if [ ! -e "$UNFINISHED" ] && [ -e "$RESTART" ]; then
 fi
 
 echo "== 2 of 3: to $DISTRO $TO"
-mkdir -p "${UNFINISHED%/*}"
 if [ "$DISTRO" = ubuntu ]; then
   if [ "$(is)" != "$TO" ]; then
     get install ubuntu-release-upgrader-core
@@ -210,6 +211,8 @@ Nothing is changed yet. To start: sudo stellaros upgrade --yes"
     if !is_root() {
         return err("this changes the machine and needs root: sudo stellaros upgrade --yes");
     }
+    fs::create_dir_all("/var/lib/stellaros")?;
+    fs::write(SCRIPT_FILE, SCRIPT)?;
     println!("You can close this window, it goes on. To watch again: journalctl -fu {JOB}\n");
     let mut log = Command::new("journalctl")
         .args(["-f", "-n0", "-ocat", "-u", JOB])
@@ -224,7 +227,7 @@ Nothing is changed yet. To start: sudo stellaros upgrade --yes"
         .arg(format!("--setenv=TO_NAME={to_name}"))
         .arg(format!("--setenv=UNFINISHED={UNFINISHED}"))
         .arg(format!("--setenv=RESTART={RESTART}"))
-        .args(["/bin/sh", "-c", SCRIPT])
+        .args(["/bin/sh", SCRIPT_FILE])
         .status();
     std::thread::sleep(std::time::Duration::from_secs(1)); // the last lines
     let _ = log.kill();
