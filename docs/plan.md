@@ -24,6 +24,10 @@ there on 27 Dec 2026, to `apps/stellarc-node/workspaces`.
   [Canonical's policy](https://canonical.com/legal/intellectual-property-policy) allows only with approval. We say "based
   on Ubuntu", not "flavour". t3os also publishes a layer of installed Ubuntu packages, to save time at the first start.
   Whether that policy allows it is open; without it the first start downloads more.
+- **Older systems are brought up to date.** `stellaros` runs on Ubuntu 22.04 and 24.04 and on Debian 12 too, and takes
+  them to Ubuntu 26.04 and Debian 13, one release at a time, with their own tools.
+- **A desktop for people is optional.** Normally you watch and take over agents' screens remotely. A full desktop on the
+  machine's own monitor can be switched on. The owner approved this and the mockup of the text interface.
 - **X11 and Wayland, side by side.** For agents that test apps, and for people who look in. See below.
 - **Rust, with [kache](https://github.com/kunobi-ninja/kache)** for our own builds, and on the machine for agents. Its
   cache belongs on the same btrfs volume as the repos, because only then do its files share space with them.

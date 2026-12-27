@@ -2,11 +2,13 @@
 
 Makes a Linux machine fit for coding agents, then gets out of the way. The [plan](docs/plan.md) has the whole picture: a
 setup program with a text interface, and later an image to install. What exists so far is the first part of that
-program. It runs on Ubuntu and Debian.
+program. It runs on Ubuntu 22.04, 24.04 and
+26.04, and on Debian 12 and 13.
 
 ```bash
 stellaros check                    # what is missing. Changes nothing, needs no root
 sudo stellaros setup --size 50     # GB of this disk that agents may use
+sudo stellaros upgrade             # to the next Ubuntu or Debian release. Says first what would happen
 ```
 
 `setup` can be repeated. It changes only what `check` finds missing:
@@ -19,6 +21,11 @@ sudo stellaros setup --size 50     # GB of this disk that agents may use
 - **Kernel limits** that many dev servers and browsers run into. It only raises them.
 
 It only tells you about the rest: memory, clock, sleep, security updates, Postgres, and the browser sandbox.
+
+`upgrade` goes one release at a time, with a restart after each: Ubuntu 22.04, 24.04, 26.04; Debian 12, 13. It installs
+all updates for the current release first, and these may need a restart too. Then Ubuntu's own `do-release-upgrade` does
+the work, or on Debian `apt full-upgrade`, as its release notes say. It goes on when your connection drops, and an
+interrupted upgrade continues when you run it again. **There is no way back, so make a backup first.**
 
 There is no service that keeps running. The file with the agents' disk is attached once at every start.
 
@@ -33,4 +40,6 @@ machine: `stellarc-workspaces check --volume /srv/agents`. Neither needs the oth
 
 ## Tests
 
-`tests/setup.py` sets a machine up for real, so only run it on a throwaway one. CI does.
+`tests/setup.py` sets a machine up for real, so only run it on a throwaway one. CI does, on
+three Ubuntu releases. `tests/upgrade.sh` upgrades real systems in virtual machines; it takes about an hour and is run
+by hand.
