@@ -1,10 +1,10 @@
 //! What a person can choose on top of the basics. Each part knows whether it is there, and checks itself after it is added.
 
-use crate::machine::{self, GB, fs_of, room};
+use crate::machine::{self, GB, changed, fs_of, room};
 use crate::{Result, disks, err, run, upgrade};
 use serde::Serialize;
 use std::fs;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -136,23 +136,26 @@ impl Part {
         }
     }
 
-    /// Returns what was changed, or nothing if it was there already.
-    pub fn add(&self) -> Result<Option<String>> {
+    /// Says what it changed, as it goes.
+    pub fn add(&self) -> Result<()> {
         if self.state() == State::On {
-            return Ok(None);
+            return Ok(());
         }
         if !installed(self.packages) {
             machine::install(self.packages)?;
+            changed(format!("installed {}", self.packages.join(", ")));
         }
-        let done = match self.id {
+        match self.id {
             "swap" => make_swap()?,
             "awake" => {
                 run(Command::new("systemctl").arg("mask").args(SLEEP))?;
-                "this machine never sleeps".into()
+                changed("this machine never sleeps");
             }
             "updates" => {
-                let on = "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n";
-                fs::write(UPDATES, on)?;
+                let keys = ["Enable", "Update-Package-Lists", "Unattended-Upgrade"];
+                let on = keys.map(|k| format!("APT::Periodic::{k} \"1\";\n"));
+                fs::write(UPDATES, on.concat())?;
+                changed(format!("security updates are on in {UPDATES}"));
                 // Often switched off on servers, and without them nothing ever runs.
                 run(Command::new("systemctl")
                     .args(["unmask", "-q"])
@@ -160,24 +163,24 @@ impl Part {
                 run(Command::new("systemctl")
                     .args(["enable", "-q", "--now"])
                     .args(TIMERS))?;
-                format!("security updates install themselves ({UPDATES})")
+                changed("the daily timers for updates run");
             }
-            _ => format!("installed {}", self.packages.join(", ")),
-        };
+            _ => {}
+        }
         if self.state() != State::On {
             return err(format!(
                 "{} was set up, but does not work: something else on this machine switches it off",
                 self.id
             ));
         }
-        Ok(Some(done))
+        Ok(())
     }
 }
 
 /// Do all these units have this state? For anything but "enabled" the exit code says failure, so look at the output only.
-fn units(state: &str, names: &[&str]) -> bool {
+fn units(ask: &str, state: &str, names: &[&str]) -> bool {
     Command::new("systemctl")
-        .arg("is-enabled")
+        .arg(ask)
         .args(names)
         .output()
         .is_ok_and(|o| {
@@ -187,21 +190,23 @@ fn units(state: &str, names: &[&str]) -> bool {
 }
 
 pub fn sleeps_never() -> bool {
-    units("masked", &SLEEP)
+    units("is-enabled", "masked", &SLEEP)
 }
 
 pub fn updates_itself() -> bool {
     let all = run(Command::new("apt-config").args(["dump", "APT::Periodic"])).unwrap_or_default();
     // The value is a number of days, and 0 is never.
-    let on = |key: &str| {
+    let on = |key: &str, default: bool| {
         all.lines()
-            .filter_map(|l| l.strip_prefix("APT::Periodic::")?.strip_prefix(key))
-            .any(|v| ![" \"0\";", " \"\";"].contains(&v))
+            .find_map(|l| l.strip_prefix("APT::Periodic::")?.strip_prefix(key))
+            .map_or(default, |v| ![" \"0\";", " \"\";"].contains(&v))
     };
-    on("Unattended-Upgrade")
-        && on("Update-Package-Lists")
+    on("Enable", true)
+        && on("Unattended-Upgrade", false)
+        && on("Update-Package-Lists", false)
         && Path::new("/usr/bin/unattended-upgrade").exists()
-        && units("enabled", &TIMERS)
+        && units("is-enabled", "enabled", &TIMERS)
+        && units("is-active", "active", &TIMERS)
 }
 
 /// Our folder can be on another disk than the system, and may not be there yet.
@@ -214,12 +219,20 @@ fn swap_on_btrfs() -> bool {
     }
 }
 
-fn make_swap() -> Result<String> {
+/// How big the swap file can be, if `planned` GB go to something else first.
+pub fn swap_gb(planned: u64) -> Result<u64> {
+    // An older file of ours that is not in use makes way for the new one.
+    let old = fs::metadata(SWAP).map_or(0, |m| m.blocks() * 512);
+    let room = room(old)?.saturating_sub(planned.saturating_mul(GB));
     let want = (machine::memory_gb("MemTotal:").ceil() as u64).clamp(2, 8);
-    let gb = want.min(room()? / GB);
-    if gb == 0 {
-        return err("no room for swap: this system's disk must keep 20% free");
+    match want.min(room / GB) {
+        0 => err("no room for swap: this system's disk must keep 20% free"),
+        gb => Ok(gb),
     }
+}
+
+fn make_swap() -> Result<()> {
+    let gb = swap_gb(0)?;
     // Whoever can read it can read the memory of every program.
     fs::OpenOptions::new()
         .write(true)
@@ -231,8 +244,8 @@ fn make_swap() -> Result<String> {
     run(Command::new("fallocate").args(["-l", &format!("{gb}G"), SWAP]))?;
     run(Command::new("mkswap").arg(SWAP))?;
     disks::add_to_fstab(SWAP, &format!("{SWAP} none swap sw,nofail 0 0"))?;
-    run(Command::new("swapon").arg(SWAP))?;
-    Ok(format!("{gb} GB of swap in {SWAP}"))
+    changed(format!("{gb} GB of swap in {SWAP}"));
+    run(Command::new("swapon").arg(SWAP)).map(drop)
 }
 
 /// For `stellaros options`.

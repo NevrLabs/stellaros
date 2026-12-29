@@ -119,12 +119,12 @@ pub fn install(packages: &[&str]) -> Result<()> {
         .env("DEBIAN_FRONTEND", "noninteractive"))
     .map(drop)
 }
-/// How much this system's disk can give away and keep 20% free.
-pub fn room() -> Result<u64> {
+/// How much this system's disk can give away and keep 20% free, if `extra` is freed first.
+pub fn room(extra: u64) -> Result<u64> {
     let folder = Path::new(IMAGE).parent().unwrap_or(Path::new("/"));
     fs::create_dir_all(folder)?;
     let (avail, total) = space(folder)?;
-    Ok(avail.saturating_sub(total / 5))
+    Ok((avail + extra).saturating_sub(total / 5))
 }
 pub fn memory_gb(what: &str) -> f64 {
     text("/proc/meminfo")
@@ -468,6 +468,13 @@ pub fn setup(
         }
         disks::allowed(path, confirm)?;
     }
+    if parts
+        .iter()
+        .any(|p| p.id == "swap" && p.state() != parts::State::On)
+    {
+        let planned = size_gb.filter(|_| !Path::new(IMAGE).exists());
+        parts::swap_gb(planned.unwrap_or(0))?;
+    }
     if !has("git") || !has("btrfs") {
         install(&["git", "btrfs-progs"])?;
         changed("installed git and btrfs-progs");
@@ -549,18 +556,16 @@ pub fn setup(
         ));
     }
     for p in parts {
-        if let Some(done) = p.add()? {
-            changed(done);
-        }
+        p.add()?;
     }
     Ok(())
 }
-fn changed(what: impl std::fmt::Display) {
+pub fn changed(what: impl std::fmt::Display) {
     println!("changed  {what}");
 }
 
 fn make_image(size_gb: u64) -> Result<()> {
-    let room = room()?;
+    let room = room(0)?;
     let size = size_gb.saturating_mul(GB);
     if size_gb == 0 || size > room {
         return err(format!(

@@ -210,7 +210,12 @@ pub fn take(path: &str, confirm: Option<&str>) -> Result<()> {
 
 /// Is this the line for that file or folder?
 fn is_for(line: &str, what: &str) -> bool {
-    !line.trim_start().starts_with('#') && line.split_whitespace().take(2).any(|w| w == what)
+    match line.split_whitespace().collect::<Vec<_>>()[..] {
+        [first, ..] if first.starts_with('#') => false,
+        [file, _, "swap", ..] => file == what,
+        [_, folder, ..] => folder == what,
+        _ => false,
+    }
 }
 pub fn add_to_fstab(what: &str, line: &str) -> Result<()> {
     write_fstab(&new_fstab(&fs::read_to_string(FSTAB)?, what, line))
@@ -325,6 +330,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["UUID=new /srv/agents btrfs nofail 0 0"]
         );
+        // Another mount that only starts from this folder is not ours.
+        let bind = "/srv/agents /mnt/b none bind 0 0\n";
+        assert_eq!(new_fstab(bind, AGENTS, ""), format!("{bind}\n"));
         assert!(
             new.contains("UUID=a / ext4 defaults 0 1\n")
                 && new.contains("# replaced by stellaros: UUID=old")
