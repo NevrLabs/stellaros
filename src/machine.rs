@@ -439,12 +439,15 @@ pub fn setup(
     if uid.as_deref().unwrap_or("0") == "0" {
         return err("say who the agents run as: --user <name>, and not root");
     }
+    if disk.is_some() && size_gb.is_some() {
+        return err(
+            "--size is for a part of this system's disk, --disk for a whole one: choose one",
+        );
+    }
+    // One at a time: two would install and make the image over each other.
+    let lock = fs::File::create("/run/stellaros.lock")?;
+    lock.lock()?;
     if let Some((path, confirm)) = disk {
-        if size_gb.is_some() {
-            return err(
-                "--size is for a part of this system's disk, --disk for a whole one: choose one",
-            );
-        }
         if fs_type() == "btrfs" || Path::new(IMAGE).exists() {
             return err(format!(
                 "agents have a disk already, so {path} is left alone"
@@ -452,9 +455,6 @@ pub fn setup(
         }
         disks::allowed(path, confirm)?;
     }
-    // One at a time: two would install and make the image over each other.
-    let lock = fs::File::create("/run/stellaros.lock")?;
-    lock.lock()?;
     let mut done = vec![];
     if !has("git") || !has("btrfs") {
         run(Command::new("apt-get").args(["update", "-q"]))?;
