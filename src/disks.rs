@@ -188,9 +188,10 @@ pub fn take(path: &str, confirm: Option<&str>) -> Result<()> {
     let _held = fs::File::open(path)?;
     // Again, right before: the disk may have got a use since the person looked.
     allowed(path, confirm)?;
-    // Refuses a disk in use itself. Clears the start and the end, and with them the partition tables.
-    run(Command::new("mkfs.btrfs").args(["-q", "-f", "-L", "agents", path]))?;
+    // Both refuse a disk in use themselves. mkfs leaves an old partition table standing, and its partitions with it.
+    run(Command::new("wipefs").args(["-a", "-q", path]))?;
     let _ = run(Command::new("blockdev").args(["--rereadpt", path]));
+    run(Command::new("mkfs.btrfs").args(["-q", "-f", "-L", "agents", path]))?;
     let uuid = run(Command::new("blkid").args(["-p", "-s", "UUID", "-o", "value", path]))?;
     if uuid.is_empty() {
         return err(format!(
