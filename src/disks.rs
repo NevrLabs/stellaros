@@ -188,6 +188,8 @@ pub fn take(path: &str, confirm: Option<&str>) -> Result<()> {
     let _held = fs::File::open(path)?;
     // Again, right before: the disk may have got a use since the person looked.
     allowed(path, confirm)?;
+    // What cannot be read must stop this now, not when the disk is wiped already.
+    let fstab = fs::read_to_string(FSTAB)?;
     // Both refuse a disk in use themselves. mkfs leaves an old partition table standing, and its partitions with it.
     run(Command::new("wipefs").args(["-a", "-q", path]))?;
     let _ = run(Command::new("blockdev").args(["--rereadpt", path]));
@@ -199,9 +201,8 @@ pub fn take(path: &str, confirm: Option<&str>) -> Result<()> {
         ));
     }
     // nofail: without this disk the machine must still start.
-    write_fstab(&format!(
-        "UUID={uuid} {AGENTS} btrfs {MOUNT_OPTIONS},nofail 0 0"
-    ))?;
+    let line = format!("UUID={uuid} {AGENTS} btrfs {MOUNT_OPTIONS},nofail 0 0");
+    write_fstab(&new_fstab(&fstab, &line))?;
     let _ = run(Command::new("systemctl").arg("daemon-reload"));
     let _ = run(Command::new("udevadm").arg("settle"));
     run(Command::new("mount").arg(AGENTS)).map(drop)
@@ -224,13 +225,13 @@ fn new_fstab(old: &str, line: &str) -> String {
         .collect()
 }
 /// All of it or nothing: half a line here can keep a machine from starting.
-fn write_fstab(line: &str) -> Result<()> {
+fn write_fstab(text: &str) -> Result<()> {
     let real = fs::canonicalize(FSTAB)?;
     let mut tmp = real.clone().into_os_string();
     tmp.push(".stellaros-new");
     let tmp = PathBuf::from(tmp);
     let mut f = fs::File::create(&tmp)?;
-    f.write_all(new_fstab(&fs::read_to_string(&real)?, line).as_bytes())?;
+    f.write_all(text.as_bytes())?;
     f.set_permissions(fs::metadata(&real)?.permissions())?;
     f.sync_all()?;
     Ok(fs::rename(tmp, real)?)
