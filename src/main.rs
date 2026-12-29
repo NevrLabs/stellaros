@@ -1,3 +1,4 @@
+mod disks;
 mod machine;
 mod upgrade;
 
@@ -8,6 +9,8 @@ const HELP: &str = "stellaros: makes a Linux machine fit for coding agents, then
 
   stellaros check [--json]          what is missing. Changes nothing
   sudo stellaros setup [--size GB]  set it up. --size: how much of this disk agents may use, if they have none of their own
+  sudo stellaros disks              which disks there are, and which could be wiped for agents
+  sudo stellaros setup --disk DEV   give agents that whole disk. If it is not empty, it wants --wipe with its serial number
   sudo stellaros upgrade [--yes]    to the next Ubuntu or Debian release. Without --yes it only says what would happen
 
 check and setup take --user NAME: who the agents run as. Default: you.";
@@ -60,7 +63,8 @@ fn main() -> ExitCode {
 }
 
 fn go() -> Result<bool> {
-    let (mut words, mut json, mut yes, mut user, mut size) = (vec![], false, false, None, None);
+    let (mut words, mut json, mut yes) = (vec![], false, false);
+    let (mut user, mut size, mut disk, mut wipe) = (None, None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(x) = args.next() {
         let mut value = || {
@@ -75,6 +79,8 @@ fn go() -> Result<bool> {
             "--json" => json = true,
             "--yes" => yes = true,
             "--user" => user = Some(value()?),
+            "--disk" => disk = Some(value()?),
+            "--wipe" => wipe = Some(value()?),
             "--size" => {
                 let n = value()?.parse();
                 size = Some(n.map_err(|_| Error("--size is a whole number of GB".into()))?);
@@ -95,10 +101,32 @@ fn go() -> Result<bool> {
         ["check"] => report(&user()?, json),
         ["setup"] => {
             let user = user()?;
-            for d in machine::setup(&user, size)? {
+            for d in machine::setup(&user, size, disk.as_deref().map(|d| (d, wipe.as_deref())))? {
                 println!("changed  {d}");
             }
             report(&user, false)
+        }
+        ["disks"] => {
+            for d in disks::list()? {
+                let (mark, more) = match d.wipe {
+                    disks::Wipe::Empty => ("free", String::new()),
+                    disks::Wipe::Asks => ("files", format!(". To wipe it: --wipe {}", d.id)),
+                    disks::Wipe::Never(why) if why == d.holds => ("no", String::new()),
+                    disks::Wipe::Never(why) => ("no", format!(". {why}")),
+                };
+                let gb = d.size as f64 / 1e9;
+                let used = d.used.map_or(String::new(), |u| {
+                    format!(", {:.0} GB used", u as f64 / 1e9)
+                });
+                println!(
+                    "{mark:<6} {:<14} {gb:>7.0} GB  {:<22} {}{used}{more}",
+                    d.path, d.model, d.holds
+                );
+                for p in d.parts {
+                    println!("{:<33}{p}", "");
+                }
+            }
+            Ok(true)
         }
         ["upgrade"] => upgrade::upgrade(yes).map(|()| true),
         // For the service that setup installs.
