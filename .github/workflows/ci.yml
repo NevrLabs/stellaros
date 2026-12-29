@@ -27,4 +27,6 @@ jobs:
       - name: Set this machine up for real
         run: |
           sudo touch /etc/stellaros-disposable
+          # the pretend disk; not part of every runner
+          modinfo scsi_debug >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q "linux-modules-extra-$(uname -r)"; }
           python3 tests/setup.py target/x86_64-unknown-linux-musl/release/stellaros

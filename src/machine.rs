@@ -1,6 +1,6 @@
 //! Is this machine fit for agents, and what to change. Checking changes nothing and needs no root.
 
-use crate::{Error, Result, err, run, upgrade};
+use crate::{Error, Result, disks, err, run, upgrade};
 use serde::Serialize;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -11,7 +11,8 @@ const INSTALLED: &str = "/usr/local/bin/stellaros";
 const SYSCTL: &str = "/etc/sysctl.d/90-stellaros.conf";
 const UNIT: &str = "/etc/systemd/system/stellaros-storage.service";
 /// Where the agents' disk is mounted. Any btrfs volume will do.
-const AGENTS: &str = "/srv/agents";
+pub const AGENTS: &str = "/srv/agents";
+pub const MOUNT_OPTIONS: &str = "noatime,nosuid,nodev,user_subvol_rm_allowed";
 /// That disk, if there is no real one for it. In a folder of root's: whoever could swap it chooses what root mounts.
 const IMAGE: &str = "/var/lib/stellaros/agents.btrfs";
 pub const GB: u64 = 1 << 30;
@@ -97,7 +98,7 @@ fn setting(name: &str) -> u64 {
         .parse()
         .unwrap_or(0)
 }
-fn mounted(what: &str) -> String {
+pub fn mounted(what: &str) -> String {
     run(Command::new("findmnt").args(["-no", what, "-T", AGENTS])).unwrap_or_default()
 }
 /// Nothing, if there is no such folder yet.
@@ -189,9 +190,7 @@ fn storage(user: &str) -> Vec<Check> {
             "storage",
             Level::Fail,
             format!("no btrfs at {AGENTS}, so agents cannot get instant copies"),
-            format!(
-                "sudo stellaros setup --size 50 (GB, taken from this disk), or mount a btrfs disk at {AGENTS}"
-            ),
+            "sudo stellaros setup --size 50 (GB, taken from this disk), or give them a disk of their own: sudo stellaros disks",
         )];
     }
     let mut v = vec![];
@@ -221,6 +220,13 @@ fn storage(user: &str) -> Vec<Check> {
     }
     if let Some(l) = loop_device() {
         v.push(image_check(&l));
+    } else if mounted("TARGET") == AGENTS && !disks::in_fstab() {
+        v.push(bad(
+            "at the start",
+            Level::Warn,
+            format!("{AGENTS} is mounted now, but /etc/fstab does not have this disk for it"),
+            "correct it there, or it is gone after a restart",
+        ));
     }
     v.push(match space(Path::new(AGENTS)) {
         Ok((avail, size)) if avail >= size / 5 => ok(
@@ -420,7 +426,12 @@ fn browsers() -> Check {
 }
 
 /// Sets up what [`check`] marks as fixable. Returns what was changed. Safe to repeat.
-pub fn setup(user: &str, size_gb: Option<u64>) -> Result<Vec<String>> {
+/// `disk` is a whole disk to wipe for the agents, with what the person typed to confirm it.
+pub fn setup(
+    user: &str,
+    size_gb: Option<u64>,
+    disk: Option<(&str, Option<&str>)>,
+) -> Result<Vec<String>> {
     if !is_root() {
         return err("this changes the machine and needs root: sudo stellaros setup");
     }
@@ -428,9 +439,22 @@ pub fn setup(user: &str, size_gb: Option<u64>) -> Result<Vec<String>> {
     if uid.as_deref().unwrap_or("0") == "0" {
         return err("say who the agents run as: --user <name>, and not root");
     }
+    if disk.is_some() && size_gb.is_some() {
+        return err(
+            "--size is for a part of this system's disk, --disk for a whole one: choose one",
+        );
+    }
     // One at a time: two would install and make the image over each other.
     let lock = fs::File::create("/run/stellaros.lock")?;
     lock.lock()?;
+    if let Some((path, confirm)) = disk {
+        if fs_type() == "btrfs" || Path::new(IMAGE).exists() {
+            return err(format!(
+                "agents have a disk already, so {path} is left alone"
+            ));
+        }
+        disks::allowed(path, confirm)?;
+    }
     let mut done = vec![];
     if !has("git") || !has("btrfs") {
         run(Command::new("apt-get").args(["update", "-q"]))?;
@@ -442,6 +466,13 @@ pub fn setup(user: &str, size_gb: Option<u64>) -> Result<Vec<String>> {
 
     // On a system disk with btrfs, a folder is all it takes.
     fs::create_dir_all(AGENTS)?;
+    if let Some((path, confirm)) = disk {
+        nothing_in_the_way()?;
+        disks::take(path, confirm)?;
+        done.push(format!(
+            "{path} is the agents' disk, mounted at every start"
+        ));
+    }
     if fs_type() == "btrfs" && !Path::new(IMAGE).exists() && size_gb.is_some() {
         return err(format!(
             "{AGENTS} is on btrfs already ({}), so --size cannot limit what agents take. If that is fine, leave it out",
@@ -578,7 +609,7 @@ pub fn mount() -> Result<()> {
     }
     if !already {
         run(Command::new("mount")
-            .args(["-o", "noatime,nosuid,nodev,user_subvol_rm_allowed"])
+            .args(["-o", MOUNT_OPTIONS])
             .arg(&device)
             .arg(AGENTS))?;
     }

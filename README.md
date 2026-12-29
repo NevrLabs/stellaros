@@ -8,6 +8,7 @@ program. It runs on Ubuntu 22.04, 24.04 and
 ```bash
 stellaros check                    # what is missing. Changes nothing, needs no root
 sudo stellaros setup --size 50     # GB of this disk that agents may use
+sudo stellaros disks               # or: which whole disk agents could have. Then: setup --disk
 sudo stellaros upgrade             # to the next Ubuntu or Debian release. Says first what would happen
 ```
 
@@ -15,8 +16,10 @@ sudo stellaros upgrade             # to the next Ubuntu or Debian release. Says 
 
 - **A disk for agents at `/srv/agents`**, on btrfs, so that a copy of a whole repo is made at once and
   shares its unchanged files. With
-  `--size` it is a file in `/var/lib/stellaros`, with its space reserved. If you mount a btrfs disk of your own there
-  first, or your system disk is btrfs already, `setup` uses that. It never wipes a disk.
+  `--size` it is a file in `/var/lib/stellaros`, with its space reserved. With `--disk` it is a
+  whole disk. If you mount a btrfs disk of your own there first, or your system disk is btrfs already, `setup` uses that.
+- **A disk is only wiped if you name it and type its serial number:** `--disk DEV --wipe SERIAL`, also if it looks empty.
+  A disk in use is never wiped, whatever you type: mounted, swap, RAID, LVM, ZFS, or used by a container.
 - **git and btrfs-progs.**
 - **Kernel limits** that many dev servers and browsers run into. It only raises them.
 
