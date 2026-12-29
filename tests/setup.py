@@ -83,13 +83,13 @@ p = setup(); check("again: changes nothing", p.returncode == 0 and not p.stdout.
 # what a person can choose
 release = sh(". /etc/os-release; echo $VERSION_ID").stdout.strip(); old = release == "22.04"; listen = lambda: sh("sudo ss -Hltnu | awk '{print $1, $5}' | sort -u").stdout; before = listen()
 state = lambda: {l.split()[1]: l.split()[0] for l in sh(f"{BIN} options").stdout.splitlines()}
-sh("sudo swapoff -a; sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target; echo 'APT::Periodic::Unattended-Upgrade \"0\";' | sudo tee /etc/apt/apt.conf.d/20auto-upgrades")
+sh("sudo swapoff -a && sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target && sudo systemctl disable --now apt-daily.timer apt-daily-upgrade.timer && echo 'APT::Periodic::Unattended-Upgrade \"0\";' | sudo tee /etc/apt/apt.conf.d/20auto-upgrades")
 p = setup("--with", "swap,nonsense"); check("an unknown option stops it before anything changes", p.returncode and "nonsense" in p.stderr and state()["swap"] == "-", p)
 if old: p = setup("--with", "wayland"); check("Wayland says what it needs", p.returncode and "24.04" in p.stderr and state()["wayland"] == "no", p)
 ALL = "tools,x11,swap,awake,updates" + ("" if old else ",wayland")
 p = setup("--with", ALL); check("sets up all options", p.returncode == 0 and all(state()[i] == "on" for i in ALL.split(",")), p)
 p = setup("--with", ALL); check("again: changes nothing", p.returncode == 0 and not p.stdout.startswith("changed"), p)
-p = sh("swapon --show=NAME,SIZE --noheadings; sudo stat -Lc '%a %U' /var/lib/stellaros/swap; sudo swapoff -a; sudo swapon -a; swapon --show=NAME --noheadings", ok=False); check("swap: nobody else reads it, and it comes back as at a start", "600 root" in p.stdout and p.stdout.count("/swap") >= 2, p)
+ours = lambda: any(l.endswith("/stellaros/swap") or l == "/var/elsewhere/swap" for l in sh("swapon --show=NAME --noheadings").stdout.split()); was = ours(); sh("sudo swapoff -a"); gone = not ours(); p = sh("sudo stat -Lc '%a %U' /var/lib/stellaros/swap; sudo swapon -a", ok=False); check("swap: nobody else reads it, and it comes back as at a start", was and gone and ours() and p.stdout == "600 root\n", p)
 check("nothing new listens on the network", listen() == before, sh("sudo ss -ltnup"))
 p = sh("""cd $(mktemp -d); Xvnc :71 -geometry 800x600 -SecurityTypes None -localhost -rfbport 5971 >x.log 2>&1 & sleep 2; export DISPLAY=:71; cd $(mktemp -d); openbox & sleep 2
 xdotool mousemove 30 40 && xdotool getmouselocation && import -window root s.png && identify s.png; xdotool search --name . | wc -l; kill %1 %2""", ok=False); check("an X11 screen starts, moves the mouse and takes a picture", "x:30 y:40" in p.stdout and "800x600" in p.stdout, p)

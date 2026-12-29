@@ -10,11 +10,13 @@ use std::process::Command;
 
 const SWAP: &str = "/var/lib/stellaros/swap";
 const UPDATES: &str = "/etc/apt/apt.conf.d/20auto-upgrades";
-const SLEEP: [&str; 4] = [
+const TIMERS: [&str; 2] = ["apt-daily.timer", "apt-daily-upgrade.timer"];
+const SLEEP: [&str; 5] = [
     "sleep.target",
     "suspend.target",
     "hibernate.target",
     "hybrid-sleep.target",
+    "suspend-then-hibernate.target",
 ];
 
 #[derive(Serialize)]
@@ -30,7 +32,7 @@ pub const PARTS: [Part; 6] = [
     Part {
         id: "tools",
         name: "Small tools",
-        about: "ripgrep, jq, fd",
+        about: "ripgrep, jq, fdfind",
         packages: &["ripgrep", "jq", "fd-find"],
     },
     Part {
@@ -127,8 +129,8 @@ impl Part {
         match (self.id, id.as_str(), version.as_str()) {
             ("wayland", "ubuntu", "22.04") => State::No("needs Ubuntu 24.04 or later".into()),
             ("wayland", "debian", "12") => State::No("needs Debian 13 or later".into()),
-            ("swap", ..) if fs_of("/var/lib") == "btrfs" => {
-                State::No("this system's disk is btrfs. Use a partition for swap".into())
+            ("swap", ..) if swap_on_btrfs() => {
+                State::No("its file would be on btrfs. Use a partition for swap".into())
             }
             _ => State::Off,
         }
@@ -151,6 +153,13 @@ impl Part {
             "updates" => {
                 let on = "APT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\n";
                 fs::write(UPDATES, on)?;
+                // Often switched off on servers, and without them nothing ever runs.
+                run(Command::new("systemctl")
+                    .args(["unmask", "-q"])
+                    .args(TIMERS))?;
+                run(Command::new("systemctl")
+                    .args(["enable", "-q", "--now"])
+                    .args(TIMERS))?;
                 format!("security updates install themselves ({UPDATES})")
             }
             _ => format!("installed {}", self.packages.join(", ")),
@@ -165,22 +174,44 @@ impl Part {
     }
 }
 
-pub fn sleeps_never() -> bool {
-    // is-enabled answers "masked" with a failing exit code, so look at the output only.
+/// Do all these units have this state? For anything but "enabled" the exit code says failure, so look at the output only.
+fn units(state: &str, names: &[&str]) -> bool {
     Command::new("systemctl")
         .arg("is-enabled")
-        .args(SLEEP)
+        .args(names)
         .output()
         .is_ok_and(|o| {
             let out = String::from_utf8_lossy(&o.stdout);
-            out.lines().count() == SLEEP.len() && out.lines().all(|l| l.starts_with("masked"))
+            out.lines().count() == names.len() && out.lines().all(|l| l == state)
         })
 }
 
+pub fn sleeps_never() -> bool {
+    units("masked", &SLEEP)
+}
+
 pub fn updates_itself() -> bool {
-    run(Command::new("apt-config").args(["dump", "APT::Periodic::Unattended-Upgrade"]))
-        .is_ok_and(|o| o.contains("\"1\""))
+    let all = run(Command::new("apt-config").args(["dump", "APT::Periodic"])).unwrap_or_default();
+    // The value is a number of days, and 0 is never.
+    let on = |key: &str| {
+        all.lines()
+            .filter_map(|l| l.strip_prefix("APT::Periodic::")?.strip_prefix(key))
+            .any(|v| ![" \"0\";", " \"\";"].contains(&v))
+    };
+    on("Unattended-Upgrade")
+        && on("Update-Package-Lists")
         && Path::new("/usr/bin/unattended-upgrade").exists()
+        && units("enabled", &TIMERS)
+}
+
+/// Our folder can be on another disk than the system, and may not be there yet.
+fn swap_on_btrfs() -> bool {
+    let fs = fs_of("/var/lib/stellaros");
+    if fs.is_empty() {
+        fs_of("/var/lib") == "btrfs"
+    } else {
+        fs == "btrfs"
+    }
 }
 
 fn make_swap() -> Result<String> {
