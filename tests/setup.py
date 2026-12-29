@@ -53,7 +53,7 @@ p = setup(); check("your own disk is used as it is", p.returncode == 0 and not o
 # a whole disk. The kernel can pretend to have one
 if sh("sudo modprobe scsi_debug dev_size_mb=600 add_host=1", ok=False).returncode: sys.exit("FAIL no pretend disk on this machine: scsi_debug")
 sh("sudo udevadm settle"); disks = json.loads(sh("lsblk -J -d -o PATH,MODEL,SERIAL").stdout)["blockdevices"]
-DEV, SERIAL = next((d["path"], d["serial"]) for d in disks if "scsi_debug" in (d["model"] or "")); SYSTEM = "/dev/" + sh("lsblk -no PKNAME $(findmnt -no SOURCE /) | head -1").stdout.strip()
+DEV, SERIAL = next((d["path"], d["serial"]) for d in disks if "scsi_debug" in (d["model"] or "")); SYSTEM = "/dev/" + sh("lsblk -no PKNAME /dev/block/$(mountpoint -d /) | head -1").stdout.strip()
 p = setup("--disk", DEV); check("a second disk is refused while agents have one", p.returncode and "have a disk already" in p.stderr, p)
 sh(f"sudo umount {AGENTS}")
 p = setup("--disk", SYSTEM, "--wipe", "x"); check("never the system's disk", p.returncode and "never wiped" in p.stderr, p)
