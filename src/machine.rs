@@ -1,5 +1,6 @@
 //! Is this machine fit for agents, and what to change. Checking changes nothing and needs no root.
 
+use crate::parts::{self, Part};
 use crate::{Error, Result, disks, err, run, upgrade};
 use serde::Serialize;
 use std::fs;
@@ -102,8 +103,37 @@ pub fn mounted(what: &str) -> String {
     run(Command::new("findmnt").args(["-no", what, "-T", AGENTS])).unwrap_or_default()
 }
 /// Nothing, if there is no such folder yet.
+pub fn fs_of(folder: &str) -> String {
+    run(Command::new("stat").args(["-f", "-c", "%T", folder])).unwrap_or_default()
+}
 fn fs_type() -> String {
-    run(Command::new("stat").args(["-f", "-c", "%T", AGENTS])).unwrap_or_default()
+    fs_of(AGENTS)
+}
+pub fn install(packages: &[&str]) -> Result<()> {
+    eprintln!("installing {} ...", packages.join(", "));
+    run(Command::new("apt-get").args(["update", "-q"]))?;
+    run(Command::new("apt-get")
+        .args(["install", "-y", "-q", "--no-install-recommends"])
+        .args(["-o", "DPkg::Lock::Timeout=600"])
+        .args(packages)
+        .env("DEBIAN_FRONTEND", "noninteractive"))
+    .map(drop)
+}
+/// How much this system's disk can give away and keep 20% free, if `extra` is freed first.
+pub fn room(extra: u64) -> Result<u64> {
+    let folder = Path::new(IMAGE).parent().unwrap_or(Path::new("/"));
+    fs::create_dir_all(folder)?;
+    let (avail, total) = space(folder)?;
+    Ok((avail + extra).saturating_sub(total / 5))
+}
+pub fn memory_gb(what: &str) -> f64 {
+    text("/proc/meminfo")
+        .lines()
+        .find_map(|l| l.strip_prefix(what))
+        .and_then(|l| l.split_whitespace().next())
+        .and_then(|n| n.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        / f64::from(1 << 20)
 }
 pub fn space(p: &Path) -> Result<(u64, u64)> {
     let out = run(Command::new("df")
@@ -341,16 +371,7 @@ fn settings() -> Check {
 }
 
 fn memory() -> Check {
-    let info = text("/proc/meminfo");
-    let gb = |k: &str| {
-        info.lines()
-            .find_map(|l| l.strip_prefix(k))
-            .and_then(|l| l.split_whitespace().next())
-            .and_then(|n| n.parse::<f64>().ok())
-            .unwrap_or(0.0)
-            / f64::from(1 << 20)
-    };
-    let (total, swap) = (gb("MemTotal:"), gb("SwapTotal:"));
+    let (total, swap) = (memory_gb("MemTotal:"), memory_gb("SwapTotal:"));
     let found = format!("{total:.0} GB, {swap:.0} GB swap");
     if swap > 0.0 {
         ok("memory", found)
@@ -359,7 +380,7 @@ fn memory() -> Check {
             "memory",
             Level::Warn,
             found,
-            "without swap, one greedy build gets something killed at once. Add a few GB, or zram",
+            "without swap, one greedy build gets something killed at once: sudo stellaros setup --with swap",
         )
     }
 }
@@ -379,36 +400,27 @@ fn clock() -> Check {
 }
 
 fn awake() -> Check {
-    // is-enabled answers "masked" with a failing exit code, so look at the output only.
-    let out = Command::new("systemctl")
-        .args(["is-enabled", "sleep.target"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_default();
-    if out.starts_with("masked") {
+    if parts::sleeps_never() {
         ok("sleep", "never")
     } else {
         bad(
             "sleep",
             Level::Warn,
             "this machine may fall asleep, and agents with it",
-            "if it is a server: sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target",
+            "if it is a server: sudo stellaros setup --with awake",
         )
     }
 }
 
 fn updates() -> Check {
-    let on = run(Command::new("apt-config").args(["dump", "APT::Periodic::Unattended-Upgrade"]))
-        .is_ok_and(|o| o.contains("\"1\""))
-        && Path::new("/usr/bin/unattended-upgrade").exists();
-    if on {
+    if parts::updates_itself() {
         ok("security updates", "automatic")
     } else {
         bad(
             "security updates",
             Level::Warn,
             "not automatic",
-            "sudo apt install unattended-upgrades && sudo dpkg-reconfigure -plow unattended-upgrades",
+            "sudo stellaros setup --with updates",
         )
     }
 }
@@ -425,13 +437,14 @@ fn browsers() -> Check {
     )
 }
 
-/// Sets up what [`check`] marks as fixable. Returns what was changed. Safe to repeat.
+/// Sets up what [`check`] marks as fixable. Says what it changed, as it goes. Safe to repeat.
 /// `disk` is a whole disk to wipe for the agents, with what the person typed to confirm it.
 pub fn setup(
     user: &str,
     size_gb: Option<u64>,
     disk: Option<(&str, Option<&str>)>,
-) -> Result<Vec<String>> {
+    parts: &[&Part],
+) -> Result<()> {
     if !is_root() {
         return err("this changes the machine and needs root: sudo stellaros setup");
     }
@@ -455,13 +468,16 @@ pub fn setup(
         }
         disks::allowed(path, confirm)?;
     }
-    let mut done = vec![];
+    if parts
+        .iter()
+        .any(|p| p.id == "swap" && p.state() != parts::State::On)
+    {
+        let planned = size_gb.filter(|_| !Path::new(IMAGE).exists());
+        parts::swap_gb(planned.unwrap_or(0))?;
+    }
     if !has("git") || !has("btrfs") {
-        run(Command::new("apt-get").args(["update", "-q"]))?;
-        run(Command::new("apt-get")
-            .args(["install", "-y", "-q", "git", "btrfs-progs"])
-            .env("DEBIAN_FRONTEND", "noninteractive"))?;
-        done.push("installed git and btrfs-progs".into());
+        install(&["git", "btrfs-progs"])?;
+        changed("installed git and btrfs-progs");
     }
 
     // On a system disk with btrfs, a folder is all it takes.
@@ -469,7 +485,7 @@ pub fn setup(
     if let Some((path, confirm)) = disk {
         nothing_in_the_way()?;
         disks::take(path, confirm)?;
-        done.push(format!(
+        changed(format!(
             "{path} is the agents' disk, mounted at every start"
         ));
     }
@@ -488,7 +504,7 @@ pub fn setup(
                 return err("say how much space agents may take from this disk: --size <GB>");
             };
             make_image(size)?;
-            done.push(format!("reserved {size} GB in {IMAGE}"));
+            changed(format!("reserved {size} GB in {IMAGE}"));
         }
         // The service below runs this program as root, so it must be a copy that only root can change.
         // And the one that is running, not what has its name by now.
@@ -498,7 +514,7 @@ pub fn setup(
             fs::copy(me, &tmp)?;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
             fs::rename(&tmp, INSTALLED)?;
-            done.push(format!("installed {INSTALLED}"));
+            changed(format!("installed {INSTALLED}"));
         }
         let unit = format!(
             "[Unit]\nDescription=Disk for agents\nRequiresMountsFor={IMAGE}\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={INSTALLED} mount\n\n[Install]\nWantedBy=multi-user.target\n"
@@ -506,7 +522,7 @@ pub fn setup(
         if fs::read_to_string(UNIT).unwrap_or_default() != unit {
             fs::write(UNIT, unit)?;
             run(Command::new("systemctl").arg("daemon-reload"))?;
-            done.push(format!("{AGENTS} is mounted at every start"));
+            changed(format!("{AGENTS} is mounted at every start"));
         }
         run(Command::new("systemctl").args(["enable", "-q", "stellaros-storage.service"]))?;
         mount()?;
@@ -515,7 +531,7 @@ pub fn setup(
     let owner = fs::metadata(AGENTS)?.uid();
     if owner == 0 {
         run(Command::new("chown").arg(format!("{user}:")).arg(AGENTS))?;
-        done.push(format!("{AGENTS} belongs to {user}"));
+        changed(format!("{AGENTS} belongs to {user}"));
     } else if uid.is_ok_and(|u| u != owner.to_string()) {
         return err(format!(
             "{AGENTS} belongs to user number {owner}, not to {user}. If that is wrong: sudo chown {user}: {AGENTS}"
@@ -534,23 +550,27 @@ pub fn setup(
         }
         fs::write(SYSCTL, lines.trim_start().to_owned() + "\n")?;
         run(Command::new("sysctl").args(["-q", "-p", SYSCTL]))?;
-        done.push(format!(
+        changed(format!(
             "raised {} in {SYSCTL}",
             low.iter().map(|(n, ..)| *n).collect::<Vec<_>>().join(", ")
         ));
     }
-    Ok(done)
+    for p in parts {
+        p.add()?;
+    }
+    Ok(())
+}
+pub fn changed(what: impl std::fmt::Display) {
+    println!("changed  {what}");
 }
 
 fn make_image(size_gb: u64) -> Result<()> {
-    let folder = Path::new(IMAGE).parent().unwrap_or(Path::new("/"));
-    fs::create_dir_all(folder)?;
-    let (avail, total) = space(folder)?;
+    let room = room(0)?;
     let size = size_gb.saturating_mul(GB);
-    if size_gb == 0 || avail.saturating_sub(size) < total / 5 {
+    if size_gb == 0 || size > room {
         return err(format!(
             "{size_gb} GB would leave less than 20% of this disk free. At most {} GB",
-            avail.saturating_sub(total / 5) / GB
+            room / GB
         ));
     }
     let tmp = format!("{IMAGE}.new"); // only a finished image gets the real name

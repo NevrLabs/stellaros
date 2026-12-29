@@ -202,20 +202,29 @@ pub fn take(path: &str, confirm: Option<&str>) -> Result<()> {
     }
     // nofail: without this disk the machine must still start.
     let line = format!("UUID={uuid} {AGENTS} btrfs {MOUNT_OPTIONS},nofail 0 0");
-    write_fstab(&new_fstab(&fstab, &line))?;
+    write_fstab(&new_fstab(&fstab, AGENTS, &line))?;
     let _ = run(Command::new("systemctl").arg("daemon-reload"));
     let _ = run(Command::new("udevadm").arg("settle"));
     run(Command::new("mount").arg(AGENTS)).map(drop)
 }
 
-fn is_agents(line: &str) -> bool {
-    !line.trim_start().starts_with('#') && line.split_whitespace().nth(1) == Some(AGENTS)
+/// Is this the line for that file or folder?
+fn is_for(line: &str, what: &str) -> bool {
+    match line.split_whitespace().collect::<Vec<_>>()[..] {
+        [first, ..] if first.starts_with('#') => false,
+        [file, _, "swap", ..] => file == what,
+        [_, folder, ..] => folder == what,
+        _ => false,
+    }
 }
-/// An older line for the same folder, as from an interrupted try, stays as a comment.
-fn new_fstab(old: &str, line: &str) -> String {
+pub fn add_to_fstab(what: &str, line: &str) -> Result<()> {
+    write_fstab(&new_fstab(&fs::read_to_string(FSTAB)?, what, line))
+}
+/// An older line for the same file or folder, as from an interrupted try, stays as a comment.
+fn new_fstab(old: &str, what: &str, line: &str) -> String {
     old.lines()
         .map(|l| {
-            if is_agents(l) {
+            if is_for(l, what) {
                 format!("# replaced by stellaros: {l}\n")
             } else {
                 format!("{l}\n")
@@ -314,11 +323,16 @@ mod tests {
     #[test]
     fn fstab_has_one_line_for_the_agents() {
         let old = "# /srv/agents was here\nUUID=a / ext4 defaults 0 1\nUUID=old /srv/agents btrfs nofail 0 0";
-        let new = new_fstab(old, "UUID=new /srv/agents btrfs nofail 0 0");
+        let new = new_fstab(old, AGENTS, "UUID=new /srv/agents btrfs nofail 0 0");
         assert_eq!(
-            new.lines().filter(|l| is_agents(l)).collect::<Vec<_>>(),
+            new.lines()
+                .filter(|l| is_for(l, AGENTS))
+                .collect::<Vec<_>>(),
             ["UUID=new /srv/agents btrfs nofail 0 0"]
         );
+        // Another mount that only starts from this folder is not ours.
+        let bind = "/srv/agents /mnt/b none bind 0 0\n";
+        assert_eq!(new_fstab(bind, AGENTS, ""), format!("{bind}\n"));
         assert!(
             new.contains("UUID=a / ext4 defaults 0 1\n")
                 && new.contains("# replaced by stellaros: UUID=old")

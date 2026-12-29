@@ -7,7 +7,7 @@ BIN = shlex.quote(os.path.abspath(sys.argv[1])); AGENTS = "/srv/agents"; IMAGE =
 
 
 def sh(cmd, ok=True):
-    p = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    p = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True)
     if ok and p.returncode: sys.exit(f"FAILED {cmd}\n{p.stdout}\n{p.stderr}")
     return p
 
@@ -79,4 +79,24 @@ p = setup("--disk", DEV, "--wipe", SERIAL); left = sh(f"sudo blockdev --rereadpt
 p = sh(f"echo work > {AGENTS}/f && sudo umount {AGENTS} && sudo mount -a && cat {AGENTS}/f; sudo findmnt --verify --fstab 2>&1", ok=False); check("and comes back as at a start, with a clean fstab", p.stdout.startswith("work\n") and "0 parse errors" in p.stdout and AGENTS not in p.stdout, p)
 sh("sudo cp /etc/fstab /tmp/fstab && sudo sed -i 's/^UUID=[^ ]* .srv.agents /UUID=0b1d6a5c-0000-4000-8000-000000000000 \\/srv\\/agents /' /etc/fstab"); p = sh(f"{BIN} check", ok=False); check("a wrong line in fstab is noticed", "gone after a restart" in p.stdout, p); sh("sudo cp /tmp/fstab /etc/fstab")
 p = setup(); check("again: changes nothing", p.returncode == 0 and not p.stdout.startswith("changed"), p)
+
+# what a person can choose
+release = sh(". /etc/os-release; echo $VERSION_ID").stdout.strip(); old = release == "22.04"; listen = lambda: sh("sudo ss -Hltnu | awk '{print $1, $5}' | sort -u").stdout; before = listen()
+state = lambda: {l.split()[1]: l.split()[0] for l in sh(f"{BIN} options").stdout.splitlines()}
+sh("sudo swapoff -a && sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target && sudo systemctl disable --now apt-daily.timer apt-daily-upgrade.timer && echo 'APT::Periodic::Unattended-Upgrade \"0\";' | sudo tee /etc/apt/apt.conf.d/20auto-upgrades; echo 'APT::Periodic::Enable \"0\";' | sudo tee /etc/apt/apt.conf.d/15off")
+p = setup("--with", "swap,nonsense"); check("an unknown option stops it before anything changes", p.returncode and "nonsense" in p.stderr and state()["swap"] == "-", p)
+if old: p = setup("--with", "wayland"); check("Wayland says what it needs", p.returncode and "24.04" in p.stderr and state()["wayland"] == "no", p)
+ALL = "tools,x11,swap,awake,updates" + ("" if old else ",wayland")
+p = setup("--with", ALL); check("sets up all options", p.returncode == 0 and all(state()[i] == "on" for i in ALL.split(",")), p)
+p = setup("--with", ALL); check("again: changes nothing", p.returncode == 0 and not p.stdout.startswith("changed"), p)
+ours = lambda: any(l.endswith("/stellaros/swap") or l == "/var/elsewhere/swap" for l in sh("swapon --show=NAME --noheadings").stdout.split()); was = ours(); sh("sudo swapoff -a"); gone = not ours(); p = sh("sudo stat -Lc '%a %U' /var/lib/stellaros/swap; sudo swapon -a", ok=False); check("swap: nobody else reads it, and it comes back as at a start", was and gone and ours() and p.stdout == "600 root\n", p)
+sh("sudo swapoff -a; set -- $(df -B1 --output=avail,size /var/lib/stellaros/ | tail -1); sudo fallocate -l $(($1 - $2 / 5)) /var/lib/stellaros/filler"); p = setup("--with", "swap"); check("a full disk: an older swap file of ours is used again", p.returncode == 0 and ours(), p); sh("sudo rm /var/lib/stellaros/filler")
+sh("sudo systemctl stop apt-daily.timer"); off = state()["updates"]; p = setup("--with", "updates"); check("a stopped timer for updates is noticed and started", off == "-" and p.returncode == 0 and state()["updates"] == "on", p)
+sh("echo 'APT::Periodic::Enable \"0\";' | sudo tee /etc/apt/apt.conf.d/99off"); off = state()["updates"]; p = setup("--with", "updates"); check("updates that something else switches off are not called on", off == "-" and p.returncode and "changed" in p.stdout and "switches it off" in p.stderr, p); sh("sudo rm /etc/apt/apt.conf.d/99off")
+check("nothing new listens on the network", listen() == before, sh("sudo ss -ltnup"))
+p = sh("""cd $(mktemp -d); Xvnc :71 -geometry 800x600 -SecurityTypes None -localhost -rfbport 5971 >x.log 2>&1 & sleep 2; export DISPLAY=:71; cd $(mktemp -d); openbox & sleep 2
+xdotool mousemove 30 40 && xdotool getmouselocation && import -window root s.png && identify s.png; xdotool search --name . | wc -l; kill %1 %2""", ok=False); check("an X11 screen starts, moves the mouse and takes a picture", "x:30 y:40" in p.stdout and "800x600" in p.stdout, p)
+if not old:
+    p = sh("""export XDG_RUNTIME_DIR=$(mktemp -d) WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman; cd $XDG_RUNTIME_DIR; labwc >l.log 2>&1 & sleep 3; export WAYLAND_DISPLAY=$(cd $XDG_RUNTIME_DIR; ls | grep -E '^wayland-[0-9]+$'); cd $XDG_RUNTIME_DIR; grim s.png && identify s.png
+wayvnc 127.0.0.1 5972 >w.log 2>&1 & sleep 2; timeout 2 bash -c 'head -c 3 </dev/tcp/127.0.0.1/5972'; echo; cat l.log w.log >&2; kill %1 %2""", ok=False); check("a Wayland screen starts, takes a picture and can be watched", " PNG " in p.stdout and "RFB" in p.stdout, p)
 print("all passed")

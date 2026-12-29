@@ -1,5 +1,6 @@
 mod disks;
 mod machine;
+mod parts;
 mod upgrade;
 
 use machine::Level;
@@ -12,6 +13,8 @@ const HELP: &str = "stellaros: makes a Linux machine fit for coding agents, then
   sudo stellaros disks              which disks there are, and which could be wiped for agents
   sudo stellaros setup --disk DEV --wipe SERIAL
                                     wipe that whole disk and give it to agents. `disks` shows the serial number
+  stellaros options                 what else can be set up: screens for agents, swap, ...
+  sudo stellaros setup --with A,B   set those up too
   sudo stellaros upgrade [--yes]    to the next Ubuntu or Debian release. Without --yes it only says what would happen
 
 check and setup take --user NAME: who the agents run as. Default: you.";
@@ -66,6 +69,7 @@ fn main() -> ExitCode {
 fn go() -> Result<bool> {
     let (mut words, mut json, mut yes) = (vec![], false, false);
     let (mut user, mut size, mut disk, mut wipe) = (None, None, None, None);
+    let mut with = String::new();
     let mut args = std::env::args().skip(1);
     while let Some(x) = args.next() {
         let mut value = || {
@@ -80,6 +84,7 @@ fn go() -> Result<bool> {
             "--json" => json = true,
             "--yes" => yes = true,
             "--user" => user = Some(value()?),
+            "--with" => with = value()?,
             "--disk" => disk = Some(value()?),
             "--wipe" => wipe = Some(value()?),
             "--size" => {
@@ -102,10 +107,20 @@ fn go() -> Result<bool> {
         ["check"] => report(&user()?, json),
         ["setup"] => {
             let user = user()?;
-            for d in machine::setup(&user, size, disk.as_deref().map(|d| (d, wipe.as_deref())))? {
-                println!("changed  {d}");
-            }
+            let disk = disk.as_deref().map(|d| (d, wipe.as_deref()));
+            machine::setup(&user, size, disk, &parts::find(&with)?)?;
             report(&user, false)
+        }
+        ["options"] => {
+            for (p, state) in parts::list() {
+                let (mark, more) = match state {
+                    parts::State::On => ("on", String::new()),
+                    parts::State::Off => ("-", String::new()),
+                    parts::State::No(why) => ("no", format!(". {why}")),
+                };
+                println!("{mark:<4} {:<9} {:<24} {}{more}", p.id, p.name, p.about);
+            }
+            Ok(true)
         }
         ["disks"] => {
             for d in disks::list()? {
