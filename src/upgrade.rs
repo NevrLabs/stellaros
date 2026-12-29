@@ -89,7 +89,7 @@ rm "$UNFINISHED"
 touch "$RESTART"
 "#;
 
-fn release() -> (String, String, String) {
+pub fn release() -> (String, String, String) {
     let all = text("/etc/os-release");
     let get = |k: &str| {
         all.lines()

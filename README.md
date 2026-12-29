@@ -8,6 +8,7 @@ program. It runs on Ubuntu 22.04, 24.04 and
 ```bash
 stellaros check                    # what is missing. Changes nothing, needs no root
 sudo stellaros setup --size 50     # GB of this disk that agents may use
+sudo stellaros setup --with x11,swap   # more, if you want it. See: stellaros options
 sudo stellaros disks               # or: which whole disk agents could have. Then: setup --disk
 sudo stellaros upgrade             # to the next Ubuntu or Debian release. Says first what would happen
 ```
@@ -23,7 +24,11 @@ sudo stellaros upgrade             # to the next Ubuntu or Debian release. Says 
 - **git and btrfs-progs.**
 - **Kernel limits** that many dev servers and browsers run into. It only raises them.
 
-It only tells you about the rest: memory, clock, sleep, security updates, Postgres, and the browser sandbox.
+With `--with` it also sets up what you choose, and then checks that it works: small tools (`tools`), programs for X11 or
+Wayland screens for agents (`x11`, `wayland`), swap (`swap`), no sleep (`awake`), and security updates (`updates`). The
+screens are only installed; whatever runs the agents starts them. `wayland` needs Ubuntu 24.04 or Debian 13.
+
+It only tells you about the rest: clock, Postgres, and the browser sandbox.
 
 `upgrade` goes one release at a time, with a restart after each: Ubuntu 22.04, 24.04, 26.04; Debian 12, 13. It installs
 all updates for the current release first, and these may need a restart too. Then Ubuntu's own `do-release-upgrade` does
