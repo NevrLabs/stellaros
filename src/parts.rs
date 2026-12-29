@@ -198,7 +198,7 @@ fn make_swap() -> Result<String> {
         .open(SWAP)?;
     run(Command::new("chmod").args(["600", SWAP]))?;
     run(Command::new("fallocate").args(["-l", &format!("{gb}G"), SWAP]))?;
-    run(Command::new("mkswap").args(["-q", SWAP]))?;
+    run(Command::new("mkswap").arg(SWAP))?;
     disks::add_to_fstab(SWAP, &format!("{SWAP} none swap sw,nofail 0 0"))?;
     run(Command::new("swapon").arg(SWAP))?;
     Ok(format!("{gb} GB of swap in {SWAP}"))
