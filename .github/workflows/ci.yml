@@ -9,16 +9,22 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288 # v1
+      # Static, so that one program runs on all of them.
+      - run: rustup target add x86_64-unknown-linux-musl
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cargo build --locked --release
+      - run: cargo build --locked --release --target x86_64-unknown-linux-musl
       - name: Set this machine up for real
         run: |
           sudo touch /etc/stellaros-disposable
-          python3 tests/setup.py target/release/stellaros
+          python3 tests/setup.py target/x86_64-unknown-linux-musl/release/stellaros

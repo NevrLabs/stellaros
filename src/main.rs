@@ -1,4 +1,5 @@
 mod machine;
+mod upgrade;
 
 use machine::Level;
 use std::process::{Command, ExitCode, Stdio};
@@ -7,8 +8,9 @@ const HELP: &str = "stellaros: makes a Linux machine fit for coding agents, then
 
   stellaros check [--json]          what is missing. Changes nothing
   sudo stellaros setup [--size GB]  set it up. --size: how much of this disk agents may use, if they have none of their own
+  sudo stellaros upgrade [--yes]    to the next Ubuntu or Debian release. Without --yes it only says what would happen
 
-Both take --user NAME: who the agents run as. Default: you.";
+check and setup take --user NAME: who the agents run as. Default: you.";
 
 #[derive(Debug)]
 struct Error(String);
@@ -58,7 +60,7 @@ fn main() -> ExitCode {
 }
 
 fn go() -> Result<bool> {
-    let (mut words, mut json, mut user, mut size) = (vec![], false, None, None);
+    let (mut words, mut json, mut yes, mut user, mut size) = (vec![], false, false, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(x) = args.next() {
         let mut value = || {
@@ -71,6 +73,7 @@ fn go() -> Result<bool> {
                 return Ok(true);
             }
             "--json" => json = true,
+            "--yes" => yes = true,
             "--user" => user = Some(value()?),
             "--size" => {
                 let n = value()?.parse();
@@ -97,6 +100,7 @@ fn go() -> Result<bool> {
             }
             report(&user, false)
         }
+        ["upgrade"] => upgrade::upgrade(yes).map(|()| true),
         // For the service that setup installs.
         ["mount"] => machine::mount().map(|()| true),
         _ => err(format!("I do not understand that.\n\n{HELP}")),

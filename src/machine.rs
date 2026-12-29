@@ -1,6 +1,6 @@
 //! Is this machine fit for agents, and what to change. Checking changes nothing and needs no root.
 
-use crate::{Error, Result, err, run};
+use crate::{Error, Result, err, run, upgrade};
 use serde::Serialize;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -14,7 +14,7 @@ const UNIT: &str = "/etc/systemd/system/stellaros-storage.service";
 const AGENTS: &str = "/srv/agents";
 /// That disk, if there is no real one for it. In a folder of root's: whoever could swap it chooses what root mounts.
 const IMAGE: &str = "/var/lib/stellaros/agents.btrfs";
-const GB: u64 = 1 << 30;
+pub const GB: u64 = 1 << 30;
 
 /// Kernel settings that agents run into at Ubuntu's defaults. Values already higher are left alone.
 const SETTINGS: [(&str, u64, &str); 3] = [
@@ -53,7 +53,7 @@ pub struct Check {
     pub advice: Option<String>,
 }
 
-fn ok(name: &'static str, found: impl Into<String>) -> Check {
+pub fn ok(name: &'static str, found: impl Into<String>) -> Check {
     Check {
         name,
         level: Level::Ok,
@@ -61,7 +61,7 @@ fn ok(name: &'static str, found: impl Into<String>) -> Check {
         advice: None,
     }
 }
-fn bad(
+pub fn bad(
     name: &'static str,
     level: Level,
     found: impl Into<String>,
@@ -89,7 +89,7 @@ fn has(program: &str) -> bool {
             .any(|d| d.join(program).is_file())
     })
 }
-fn text(p: impl AsRef<Path>) -> String {
+pub fn text(p: impl AsRef<Path>) -> String {
     fs::read_to_string(p).unwrap_or_default().trim().to_owned()
 }
 fn setting(name: &str) -> u64 {
@@ -104,7 +104,7 @@ fn mounted(what: &str) -> String {
 fn fs_type() -> String {
     run(Command::new("stat").args(["-f", "-c", "%T", AGENTS])).unwrap_or_default()
 }
-fn space(p: &Path) -> Result<(u64, u64)> {
+pub fn space(p: &Path) -> Result<(u64, u64)> {
     let out = run(Command::new("df")
         .args(["-B1", "--output=avail,size"])
         .arg(p))?;
@@ -136,7 +136,7 @@ fn backing(l: &str) -> PathBuf {
 }
 /// `user` is who the agents run as.
 pub fn check(user: &str) -> Vec<Check> {
-    let mut v = vec![kernel(), tools()];
+    let mut v = vec![upgrade::check(), kernel(), tools()];
     v.extend(storage(user));
     v.extend([
         postgres(),
@@ -164,7 +164,7 @@ fn kernel() -> Check {
             "kernel",
             Level::Warn,
             release,
-            "tested on 7.0 (Ubuntu 26.04); 6.8 is the oldest we expect to work",
+            "works, but 6.8 and later is tested more. A newer system brings it",
         )
     }
 }
