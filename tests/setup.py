@@ -76,7 +76,7 @@ p = sh(f"sudo mount {DEV}1 /mnt/photos && cat /mnt/photos/me; sudo umount /mnt/p
 p = sh(f"sudo {BIN} disks"); check("the list shows it", any(l.startswith("ask ") and DEV in l for l in p.stdout.splitlines()) and "photos" in p.stdout and any(l.startswith("no ") and SYSTEM + " " in l for l in p.stdout.splitlines()), p)
 sh(f"echo 'UUID=0b1d6a5c-0000-4000-8000-000000000000 {AGENTS} btrfs nofail 0 0' | sudo tee -a /etc/fstab")  # as after an interrupted try
 p = setup("--disk", DEV, "--wipe", SERIAL); check("with the right one it becomes the agents' disk", p.returncode == 0 and f"btrfs on {DEV}" in p.stdout and "at the start" not in p.stdout, p)
-p = sh(f"echo work > {AGENTS}/f && sudo umount {AGENTS} && sudo mount -a && cat {AGENTS}/f && sudo findmnt --verify --fstab", ok=False); check("and comes back as at a start, with a clean fstab", p.returncode == 0 and p.stdout.startswith("work\n"), p)
+p = sh(f"echo work > {AGENTS}/f && sudo umount {AGENTS} && sudo mount -a && cat {AGENTS}/f; sudo findmnt --verify --fstab", ok=False); check("and comes back as at a start, with a clean fstab", p.stdout.startswith("work\n") and "0 parse errors" in p.stdout and AGENTS not in p.stdout, p)
 sh("sudo cp /etc/fstab /tmp/fstab && sudo sed -i 's/^UUID=[^ ]* .srv.agents /UUID=0b1d6a5c-0000-4000-8000-000000000000 \\/srv\\/agents /' /etc/fstab"); p = sh(f"{BIN} check", ok=False); check("a wrong line in fstab is noticed", "gone after a restart" in p.stdout, p); sh("sudo cp /tmp/fstab /etc/fstab")
 p = setup(); check("again: changes nothing", p.returncode == 0 and not p.stdout.startswith("changed"), p)
 print("all passed")
