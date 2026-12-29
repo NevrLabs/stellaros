@@ -10,7 +10,8 @@ const HELP: &str = "stellaros: makes a Linux machine fit for coding agents, then
   stellaros check [--json]          what is missing. Changes nothing
   sudo stellaros setup [--size GB]  set it up. --size: how much of this disk agents may use, if they have none of their own
   sudo stellaros disks              which disks there are, and which could be wiped for agents
-  sudo stellaros setup --disk DEV   give agents that whole disk. If it is not empty, it wants --wipe with its serial number
+  sudo stellaros setup --disk DEV --wipe SERIAL
+                                    wipe that whole disk and give it to agents. `disks` shows the serial number
   sudo stellaros upgrade [--yes]    to the next Ubuntu or Debian release. Without --yes it only says what would happen
 
 check and setup take --user NAME: who the agents run as. Default: you.";
@@ -109,8 +110,7 @@ fn go() -> Result<bool> {
         ["disks"] => {
             for d in disks::list()? {
                 let (mark, more) = match d.wipe {
-                    disks::Wipe::Empty => ("free", String::new()),
-                    disks::Wipe::Asks => ("files", format!(". To wipe it: --wipe {}", d.id)),
+                    disks::Wipe::Asks => ("ask", format!(". To wipe it: --wipe {}", d.id)),
                     disks::Wipe::Never(why) if why == d.holds => ("no", String::new()),
                     disks::Wipe::Never(why) => ("no", format!(". {why}")),
                 };

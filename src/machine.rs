@@ -98,7 +98,7 @@ fn setting(name: &str) -> u64 {
         .parse()
         .unwrap_or(0)
 }
-fn mounted(what: &str) -> String {
+pub fn mounted(what: &str) -> String {
     run(Command::new("findmnt").args(["-no", what, "-T", AGENTS])).unwrap_or_default()
 }
 /// Nothing, if there is no such folder yet.
@@ -224,8 +224,8 @@ fn storage(user: &str) -> Vec<Check> {
         v.push(bad(
             "at the start",
             Level::Warn,
-            format!("{AGENTS} is mounted now, but not in /etc/fstab"),
-            "add it there, or it is gone after a restart",
+            format!("{AGENTS} is mounted now, but /etc/fstab does not have this disk for it"),
+            "correct it there, or it is gone after a restart",
         ));
     }
     v.push(match space(Path::new(AGENTS)) {

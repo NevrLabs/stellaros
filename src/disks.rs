@@ -1,11 +1,12 @@
 //! The disks of this machine: what is on them, and whether one may be wiped for the agents.
 
-use crate::machine::{AGENTS, MOUNT_OPTIONS, text};
+use crate::machine::{AGENTS, MOUNT_OPTIONS, mounted};
 use crate::{Error, Result, err, run};
 use serde_json::Value;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
 use std::process::Command;
 
 const FSTAB: &str = "/etc/fstab";
@@ -14,9 +15,7 @@ const EXCLUSIVE: i32 = 0o200;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Wipe {
-    /// Nothing on it that anybody could miss.
-    Empty,
-    /// Only after the person repeats [`Disk::id`].
+    /// Only after the person repeats [`Disk::id`], also if it looks empty: no tool knows all kinds of data.
     Asks,
     Never(String),
 }
@@ -25,8 +24,9 @@ pub enum Wipe {
 pub struct Disk {
     pub path: String,
     pub model: String,
-    /// The serial number, or the path if it has none.
+    /// The serial number, or else its worldwide name, or else the path.
     pub id: String,
+    wwn: String,
     pub size: u64,
     pub used: Option<u64>,
     pub holds: String,
@@ -34,10 +34,10 @@ pub struct Disk {
     pub wipe: Wipe,
 }
 
-/// What the kernel and the first bytes say.
+/// What the kernel says.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
-    Free { blank: bool },
+    Free,
     Busy,
     NotRoot,
 }
@@ -48,12 +48,7 @@ fn look(path: &str) -> Look {
         .custom_flags(EXCLUSIVE)
         .open(path);
     match open {
-        Ok(mut f) => {
-            // Data that no tool knows is still data. A disk that cannot be read is not blank either.
-            let mut start = vec![0; 4 << 20];
-            let blank = f.read_exact(&mut start).is_ok() && start.iter().all(|b| *b == 0);
-            Look::Free { blank }
-        }
+        Ok(_) => Look::Free,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Look::NotRoot,
         Err(_) => Look::Busy,
     }
@@ -88,7 +83,7 @@ fn content(v: &Value) -> String {
 
 fn disk(v: &Value, look: Look) -> Disk {
     let path = word(v, "path");
-    let serial = word(v, "serial");
+    let wwn = word(v, "wwn");
     let mounts = mounts(v);
     let parts: Vec<String> = children(v)
         .map(|c| {
@@ -97,7 +92,6 @@ fn disk(v: &Value, look: Look) -> Disk {
         })
         .collect();
     let own = content(v);
-    let known = !own.is_empty() || !parts.is_empty() || !word(v, "pttype").is_empty();
     let holds = if mounts.iter().any(|m| m == "/") {
         "this system runs from here".into()
     } else if let Some(m) = mounts.first() {
@@ -108,14 +102,10 @@ fn disk(v: &Value, look: Look) -> Disk {
         own
     } else if !parts.is_empty() {
         format!("{} partitions", parts.len())
-    } else if known {
+    } else if !word(v, "pttype").is_empty() {
         "a partition table, no partitions".into()
     } else {
-        match look {
-            Look::Free { blank: true } => "empty".into(),
-            Look::Free { blank: false } => "data of an unknown kind".into(),
-            _ => "looks empty".into(),
-        }
+        "looks empty".into()
     };
     let wipe = if !mounts.is_empty() || look == Look::Busy {
         Wipe::Never(holds.clone())
@@ -123,17 +113,15 @@ fn disk(v: &Value, look: Look) -> Disk {
         Wipe::Never("read-only".into())
     } else if look == Look::NotRoot {
         Wipe::Never("only root can tell: start with sudo".into())
-    } else if !known && look == (Look::Free { blank: true }) {
-        Wipe::Empty
     } else {
         Wipe::Asks
     };
     Disk {
-        id: if serial.is_empty() {
-            path.clone()
-        } else {
-            serial
-        },
+        id: [word(v, "serial"), wwn.clone(), path.clone()]
+            .into_iter()
+            .find(|x| !x.is_empty())
+            .unwrap_or_default(),
+        wwn,
         model: word(v, "model"),
         size: v["size"].as_u64().unwrap_or(0),
         used: used(v),
@@ -149,17 +137,32 @@ pub fn list() -> Result<Vec<Disk>> {
         "-J",
         "-b",
         "-o",
-        "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,FSTYPE,LABEL,MOUNTPOINTS,FSUSED,RO,PTTYPE,PARTTYPENAME",
+        "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,FSUSED,RO,PTTYPE,PARTTYPENAME",
     ]))?;
     let all: Value =
         serde_json::from_str(&out).map_err(|e| Error(format!("cannot read lsblk: {e}")))?;
     let all = all["blockdevices"].as_array().cloned().unwrap_or_default();
-    Ok(all
+    let mut disks: Vec<Disk> = all
         .iter()
         .filter(|v| v["type"] == "disk" && v["size"].as_u64() > Some(0))
         .filter(|v| !word(v, "name").starts_with("zram"))
         .map(|v| disk(v, look(&word(v, "path"))))
-        .collect())
+        .collect();
+    refuse_twins(&mut disks);
+    Ok(disks)
+}
+
+/// One disk on two cables shows up as two, and the kernel does not know that the other one is in use.
+fn refuse_twins(disks: &mut [Disk]) {
+    let all = disks.to_vec();
+    for d in disks.iter_mut().filter(|d| d.wipe == Wipe::Asks) {
+        let twin = all
+            .iter()
+            .find(|o| o.path != d.path && (o.id == d.id || (!d.wwn.is_empty() && o.wwn == d.wwn)));
+        if let Some(t) = twin {
+            d.wipe = Wipe::Never(format!("{} says it is the same disk", t.path));
+        }
+    }
 }
 
 /// The disk at `path`, if it may be wiped now. `confirm` is what the person typed.
@@ -172,7 +175,7 @@ pub fn allowed(path: &str, confirm: Option<&str>) -> Result<Disk> {
     match &d.wipe {
         Wipe::Never(why) => err(format!("{path} is never wiped: {why}")),
         Wipe::Asks if confirm != Some(d.id.as_str()) => err(format!(
-            "{path} ({}) is not empty: {}. Everything on it would be gone for good. If that is right: --wipe {}",
+            "everything on {path} ({}, {}) would be gone for good. If that is right: --wipe {}",
             d.model, d.holds, d.id
         )),
         _ => Ok(d),
@@ -181,40 +184,76 @@ pub fn allowed(path: &str, confirm: Option<&str>) -> Result<Disk> {
 
 /// Wipes the disk, and mounts it for the agents now and at every start.
 pub fn take(path: &str, confirm: Option<&str>) -> Result<()> {
+    // While this is open, another disk cannot get the name, even if this one is pulled out.
+    let _held = fs::File::open(path)?;
     // Again, right before: the disk may have got a use since the person looked.
     allowed(path, confirm)?;
-    let names = run(Command::new("lsblk").args(["-n", "-r", "-o", "PATH", path]))?;
-    // Partitions first, the disk last. Both programs refuse a disk in use themselves.
-    let mut names: Vec<&str> = names.lines().collect();
-    names.reverse();
-    run(Command::new("wipefs").args(["-a", "-q"]).args(names))?;
-    let _ = run(Command::new("udevadm").arg("settle"));
+    // Refuses a disk in use itself. Clears the start and the end, and with them the partition tables.
     run(Command::new("mkfs.btrfs").args(["-q", "-f", "-L", "agents", path]))?;
+    let _ = run(Command::new("blockdev").args(["--rereadpt", path]));
     let uuid = run(Command::new("blkid").args(["-p", "-s", "UUID", "-o", "value", path]))?;
-    let before = fs::read_to_string(FSTAB).unwrap_or_default();
-    let gap = if before.is_empty() || before.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
+    if uuid.is_empty() {
+        return err(format!(
+            "{path} has no name after formatting, so it is not mounted"
+        ));
+    }
     // nofail: without this disk the machine must still start.
-    let line = format!("{gap}UUID={uuid} {AGENTS} btrfs {MOUNT_OPTIONS},nofail 0 0\n");
-    let mut f = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(FSTAB)?;
-    f.write_all(line.as_bytes())?;
-    f.sync_all()?;
+    write_fstab(&format!(
+        "UUID={uuid} {AGENTS} btrfs {MOUNT_OPTIONS},nofail 0 0"
+    ))?;
     let _ = run(Command::new("systemctl").arg("daemon-reload"));
     let _ = run(Command::new("udevadm").arg("settle"));
     run(Command::new("mount").arg(AGENTS)).map(drop)
 }
 
-/// Will the agents' disk be there after a restart?
+fn is_agents(line: &str) -> bool {
+    !line.trim_start().starts_with('#') && line.split_whitespace().nth(1) == Some(AGENTS)
+}
+/// An older line for the same folder, as from an interrupted try, stays as a comment.
+fn new_fstab(old: &str, line: &str) -> String {
+    old.lines()
+        .map(|l| {
+            if is_agents(l) {
+                format!("# replaced by stellaros: {l}\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .chain([format!("{line}\n")])
+        .collect()
+}
+/// All of it or nothing: half a line here can keep a machine from starting.
+fn write_fstab(line: &str) -> Result<()> {
+    let real = fs::canonicalize(FSTAB)?;
+    let mut tmp = real.clone().into_os_string();
+    tmp.push(".stellaros-new");
+    let tmp = PathBuf::from(tmp);
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(new_fstab(&fs::read_to_string(&real)?, line).as_bytes())?;
+    f.set_permissions(fs::metadata(&real)?.permissions())?;
+    f.sync_all()?;
+    Ok(fs::rename(tmp, real)?)
+}
+
+/// Will the agents' disk that is mounted now be there after a restart?
 pub fn in_fstab() -> bool {
-    text(FSTAB)
-        .lines()
-        .any(|l| !l.trim_start().starts_with('#') && l.split_whitespace().nth(1) == Some(AGENTS))
+    let real = |p: &str| fs::canonicalize(p.split('[').next().unwrap_or(p)).ok();
+    let now = real(&mounted("SOURCE"));
+    let lines = run(Command::new("findmnt").args([
+        "--fstab",
+        "--evaluate",
+        "-rno",
+        "SOURCE,OPTIONS",
+        "-M",
+        AGENTS,
+    ]))
+    .unwrap_or_default();
+    now.is_some()
+        && !lines.is_empty()
+        && lines.lines().all(|l| {
+            let (source, options) = l.split_once(' ').unwrap_or((l, ""));
+            real(source) == now && !options.split(',').any(|o| o == "noauto")
+        })
 }
 
 #[cfg(test)]
@@ -222,28 +261,23 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    const FREE: Look = Look::Free { blank: false };
-    const BLANK: Look = Look::Free { blank: true };
-
     #[test]
     fn what_may_be_wiped() {
         let part = |m: Value| json!({"path": "/dev/sda", "size": 9, "children": [{"name": "sda1", "fstype": "ext4", "label": "photos", "mountpoints": m}]});
         let never = |v: &Value, l| matches!(disk(v, l).wipe, Wipe::Never(_));
         let bare = json!({"path": "/dev/sdb", "size": 9, "serial": " S1 ", "mountpoints": [null]});
 
-        assert_eq!(disk(&bare, BLANK).wipe, Wipe::Empty);
-        assert_eq!(disk(&bare, BLANK).id, "S1");
-        // Bytes that no tool can name.
-        assert_eq!(disk(&bare, FREE).wipe, Wipe::Asks);
-        // Unmounted files, and no serial number.
-        assert_eq!(disk(&part(json!([null])), BLANK).wipe, Wipe::Asks);
-        assert_eq!(disk(&part(json!([null])), FREE).id, "/dev/sda");
+        // Never without asking, also if it looks empty.
+        assert_eq!(disk(&bare, Look::Free).wipe, Wipe::Asks);
+        assert_eq!(disk(&bare, Look::Free).id, "S1");
+        assert_eq!(disk(&part(json!([null])), Look::Free).wipe, Wipe::Asks);
+        assert_eq!(disk(&part(json!([null])), Look::Free).id, "/dev/sda");
         // Mounted, swap, deep below: whatever the kernel says.
-        assert!(never(&part(json!(["/"])), FREE));
-        assert!(never(&part(json!(["[SWAP]"])), BLANK));
+        assert!(never(&part(json!(["/"])), Look::Free));
+        assert!(never(&part(json!(["[SWAP]"])), Look::Free));
         assert!(never(
             &json!({"path": "/dev/sdc", "children": [{"children": [{"mountpoints": ["/data"]}]}]}),
-            BLANK
+            Look::Free
         ));
         // Used by a container: lsblk shows no mount, only the kernel knows.
         assert!(never(
@@ -251,6 +285,42 @@ mod tests {
             Look::Busy
         ));
         assert!(never(&bare, Look::NotRoot));
-        assert!(never(&json!({"path": "/dev/sdd", "ro": true}), BLANK));
+        assert!(never(&json!({"path": "/dev/sdd", "ro": true}), Look::Free));
+    }
+
+    #[test]
+    fn one_disk_on_two_cables() {
+        let d = |path: &str, serial: &str, wwn: &str| {
+            disk(
+                &json!({"path": path, "serial": serial, "wwn": wwn}),
+                Look::Free,
+            )
+        };
+        let mut v = [
+            d("/dev/sda", "S1", ""),
+            d("/dev/sdb", "S1", ""),
+            d("/dev/sdc", "S2", "w"),
+            d("/dev/sdd", "S3", "w"),
+            d("/dev/vda", "", ""),
+            d("/dev/vdb", "", ""),
+        ];
+        refuse_twins(&mut v);
+        let asks: Vec<bool> = v.iter().map(|d| d.wipe == Wipe::Asks).collect();
+        assert_eq!(asks, [false, false, false, false, true, true]);
+    }
+
+    #[test]
+    fn fstab_has_one_line_for_the_agents() {
+        let old = "# /srv/agents was here\nUUID=a / ext4 defaults 0 1\nUUID=old /srv/agents btrfs nofail 0 0";
+        let new = new_fstab(old, "UUID=new /srv/agents btrfs nofail 0 0");
+        assert_eq!(
+            new.lines().filter(|l| is_agents(l)).collect::<Vec<_>>(),
+            ["UUID=new /srv/agents btrfs nofail 0 0"]
+        );
+        assert!(
+            new.contains("UUID=a / ext4 defaults 0 1\n")
+                && new.contains("# replaced by stellaros: UUID=old")
+                && new.ends_with('\n')
+        );
     }
 }

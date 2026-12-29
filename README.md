@@ -18,8 +18,8 @@ sudo stellaros upgrade             # to the next Ubuntu or Debian release. Says 
   shares its unchanged files. With
   `--size` it is a file in `/var/lib/stellaros`, with its space reserved. With `--disk` it is a
   whole disk. If you mount a btrfs disk of your own there first, or your system disk is btrfs already, `setup` uses that.
-- **A disk is only wiped if you name it,** and if anything is on it, only with its serial number: `--wipe SERIAL`. A disk
-  in use is never wiped, whatever you type: mounted, swap, RAID, LVM, ZFS, or used by a container.
+- **A disk is only wiped if you name it and type its serial number:** `--disk DEV --wipe SERIAL`, also if it looks empty.
+  A disk in use is never wiped, whatever you type: mounted, swap, RAID, LVM, ZFS, or used by a container.
 - **git and btrfs-progs.**
 - **Kernel limits** that many dev servers and browsers run into. It only raises them.
 
