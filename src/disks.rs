@@ -76,7 +76,7 @@ fn clean(s: &str) -> String {
     s.replace(char::is_control, " ")
 }
 fn word(v: &Value, key: &str) -> String {
-    clean(v[key].as_str().unwrap_or_default().trim())
+    clean(v[key].as_str().unwrap_or_default()).trim().to_owned()
 }
 fn children(v: &Value) -> impl Iterator<Item = &Value> {
     v["children"].as_array().into_iter().flatten()
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(disk(&part(json!([null])), Look::Free).wipe, Wipe::Asks);
         // Without a serial number: what is on it, or at least its size. Another disk can get the same path.
         assert_eq!(disk(&part(json!([null])), Look::Free).id, "/dev/sda-9");
-        let old = json!({"path": "/dev/vdb", "ptuuid": "1a2b", "model": "a\n\u{1b}[2Jb"});
+        let old = json!({"path": "/dev/vdb", "ptuuid": "\u{1b}1a2b", "model": "a\n\u{1b}[2Jb"});
         assert_eq!(disk(&old, Look::Free).id, "1a2b");
         assert_eq!(disk(&old, Look::Free).model, "a  [2Jb");
         // Mounted, swap, deep below: whatever the kernel says.

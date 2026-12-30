@@ -58,7 +58,7 @@ loop = sh(f"findmnt -no SOURCE {AGENTS}").stdout.strip().removeprefix("/dev/"); 
 p = setup(); check("and taken back", p.returncode == 0 and level("image") == "ok", p)
 p = sh(f"cat {AGENTS}/a/f && sudo btrfs scrub start -B {AGENTS}", ok=False); check("with nothing damaged", p.returncode == 0 and p.stdout.startswith("work\n"), p)
 sh(f"sudo cp --reflink=auto {IMAGE} {IMAGE}.copy"); shared = "shared" in sh(f"sudo filefrag -v {IMAGE}").stdout; p = sh(f"sudo {BIN} check", ok=False); check(f"a copy that shares its space is noticed (this disk can: {shared})", shared == ("shares its space" in p.stdout), p); sh(f"sudo rm {IMAGE}.copy")
-sh("sudo systemctl is-enabled stellaros-storage")
+sh("sudo systemctl is-enabled stellaros-storage && sudo systemctl disable stellaros-storage"); off = level("at the start"); p = setup(); check("a disk that would be gone after a restart is noticed and put right", off == "warn" and p.returncode == 0 and "mounted at every start" in p.stdout and level("at the start") is None, p); sh("sudo systemctl is-enabled stellaros-storage")
 
 # undone, with the very commands from the README
 readme = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../README.md")).read(); undo = readme.split("To take that file back")[1].split("```bash\n")[1].split("```")[0]

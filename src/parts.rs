@@ -221,7 +221,7 @@ impl Part {
 }
 
 /// Do all these units have this state? For anything but "enabled" the exit code says failure, so look at the output only.
-fn units(ask: &str, state: &str, names: &[&str]) -> bool {
+pub fn units(ask: &str, state: &str, names: &[&str]) -> bool {
     Command::new("systemctl")
         .arg(ask)
         .args(names)

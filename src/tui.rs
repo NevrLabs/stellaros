@@ -269,11 +269,13 @@ impl App {
 
     /// Sign, what, where, and how to undo it.
     fn changes(&self) -> Vec<(char, String, String, &'static str)> {
-        let bad = |name: &str, least: Level| {
+        // Only what `setup` puts right: for the rest, the advice is something else.
+        let fixes = |name: &str| {
             self.checks
                 .iter()
-                .any(|c| c.name == name && c.level >= least)
+                .any(|c| c.name == name && c.advice.as_deref() == Some(machine::SETUP))
         };
+        let unfit = |c: &Check| c.name == "storage" && c.level != Level::Ok;
         let mut v = vec![];
         match self.place {
             Place::Whole(i) => {
@@ -296,11 +298,15 @@ impl App {
                 v.push(('+', what, "/usr/local/bin".into(), "delete that file"));
             }
             Place::There => {
-                if bad("storage", Level::Warn) {
+                if self.checks.iter().any(unfit) {
                     let what = "Set up the agents' folder".into();
                     v.push(('~', what, machine::AGENTS.into(), "none needed"));
                 }
-                if bad("image", Level::Fail) {
+                if fixes("at the start") {
+                    let what = "Attach it at every start".into();
+                    v.push(('~', what, "systemd".into(), "disable service"));
+                }
+                if fixes("image") {
                     let what = "Reserve its space again".into();
                     v.push(('~', what, "agents.btrfs".into(), "none needed"));
                 }
@@ -311,11 +317,11 @@ impl App {
             }
             Place::Unknown => {}
         }
-        if bad("tools", Level::Warn) {
+        if fixes("tools") {
             let what = "Install git, btrfs-progs".into();
             v.push(('+', what, "packages".into(), "remove them"));
         }
-        if bad("kernel settings", Level::Warn) {
+        if fixes("kernel settings") {
             let what = "Raise kernel limits".into();
             v.push(('~', what, "90-stellaros.conf".into(), "delete that file"));
         }
@@ -744,7 +750,7 @@ mod tests {
             about: "Ubuntu".into(),
             checks: vec![
                 machine::ok("system", "Ubuntu 26.04"),
-                machine::bad("tools", Level::Fail, "missing: git", "setup"),
+                machine::bad("tools", Level::Fail, "missing: git", machine::SETUP),
             ],
             disks: vec![
                 disk("/dev/sda", "S1", Wipe::Never("in use".into())),
@@ -830,8 +836,12 @@ mod tests {
     #[test]
     fn review_shows_every_change_also_in_a_small_window() {
         let mut a = app();
-        a.checks
-            .push(machine::bad("kernel settings", Level::Warn, "low", "setup"));
+        a.checks.push(machine::bad(
+            "kernel settings",
+            Level::Warn,
+            "low",
+            machine::SETUP,
+        ));
         a.parts.iter_mut().for_each(|p| p.2 = true);
         (a.place, a.tab) = (Place::Part, 3);
         let s = seen(&a, 80, 24);
@@ -845,6 +855,21 @@ mod tests {
         a.checks
             .push(machine::bad("storage", Level::Fail, "root's", "chown"));
         assert!(seen(&a, 80, 24).contains("Set up the agents' folder"));
+        // Only what `setup` does: it cannot delete a copy of the image.
+        a.checks.push(machine::bad(
+            "image",
+            Level::Fail,
+            "shared",
+            "delete the copy",
+        ));
+        assert!(!seen(&a, 80, 24).contains("Reserve its space"));
+        a.checks.push(machine::bad(
+            "at the start",
+            Level::Warn,
+            "",
+            machine::SETUP,
+        ));
+        assert!(seen(&a, 80, 24).contains("Attach it at every start"));
         a.renews = true;
         assert!(seen(&a, 80, 24).contains("Renew stellaros itself"));
     }

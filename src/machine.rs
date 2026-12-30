@@ -11,6 +11,8 @@ use std::process::Command;
 const INSTALLED: &str = "/usr/local/bin/stellaros";
 const SYSCTL: &str = "/etc/sysctl.d/90-stellaros.conf";
 const UNIT: &str = "/etc/systemd/system/stellaros-storage.service";
+/// The advice of every check that a plain `setup` puts right.
+pub const SETUP: &str = "sudo stellaros setup";
 /// Where the agents' disk is mounted. Any btrfs volume will do.
 pub const AGENTS: &str = "/srv/agents";
 pub const MOUNT_OPTIONS: &str = "noatime,nosuid,nodev,user_subvol_rm_allowed";
@@ -222,7 +224,7 @@ fn tools() -> Check {
             "tools",
             Level::Fail,
             format!("missing: {}", missing.join(", ")),
-            "sudo stellaros setup",
+            SETUP,
         )
     }
 }
@@ -263,6 +265,14 @@ fn storage(user: &str) -> Vec<Check> {
     }
     if let Some(l) = loop_device() {
         v.push(image_check(&l));
+        if is_ours(&l) && !attached_at_start() {
+            v.push(bad(
+                "at the start",
+                Level::Warn,
+                format!("{AGENTS} is mounted now, but gone after a restart"),
+                SETUP,
+            ));
+        }
     } else if mounted("TARGET") == AGENTS && !disks::in_fstab() {
         v.push(bad(
             "at the start",
@@ -285,6 +295,16 @@ fn storage(user: &str) -> Vec<Check> {
         Err(e) => bad("space", Level::Fail, e.0, "look at that disk"),
     });
     v
+}
+
+fn unit() -> String {
+    format!(
+        "[Unit]\nDescription=Disk for agents\nRequiresMountsFor={IMAGE}\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={INSTALLED} mount\n\n[Install]\nWantedBy=multi-user.target\n"
+    )
+}
+fn attached_at_start() -> bool {
+    fs::read_to_string(UNIT).unwrap_or_default() == unit()
+        && parts::units("is-enabled", "enabled", &["stellaros-storage.service"])
 }
 
 /// A full disk under the image, or one disk clean-up inside it, must not be able to break it.
@@ -333,13 +353,13 @@ fn image_check(l: &str) -> Check {
             "image",
             Level::Fail,
             "the next disk clean-up (fstrim) gives its reserved space away",
-            "sudo stellaros setup",
+            SETUP,
         ),
         (false, _) => bad(
             "image",
             Level::Fail,
             "its space is not fully reserved: if the disk fills up, it turns read-only",
-            "sudo stellaros setup",
+            SETUP,
         ),
     }
 }
@@ -374,12 +394,7 @@ fn settings() -> Check {
     if low.is_empty() {
         ok("kernel settings", "fit for many agents")
     } else {
-        bad(
-            "kernel settings",
-            Level::Warn,
-            low.join("; "),
-            "sudo stellaros setup",
-        )
+        bad("kernel settings", Level::Warn, low.join("; "), SETUP)
     }
 }
 
@@ -527,15 +542,12 @@ pub fn setup(
             fs::rename(&tmp, INSTALLED)?;
             changed(format!("installed {INSTALLED}"));
         }
-        let unit = format!(
-            "[Unit]\nDescription=Disk for agents\nRequiresMountsFor={IMAGE}\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart={INSTALLED} mount\n\n[Install]\nWantedBy=multi-user.target\n"
-        );
-        if fs::read_to_string(UNIT).unwrap_or_default() != unit {
-            fs::write(UNIT, unit)?;
+        if !attached_at_start() {
+            fs::write(UNIT, unit())?;
             run(Command::new("systemctl").arg("daemon-reload"))?;
+            run(Command::new("systemctl").args(["enable", "-q", "stellaros-storage.service"]))?;
             changed(format!("{AGENTS} is mounted at every start"));
         }
-        run(Command::new("systemctl").args(["enable", "-q", "stellaros-storage.service"]))?;
         mount()?;
         run(Command::new("systemctl").args(["start", "stellaros-storage.service"]))?;
     }
