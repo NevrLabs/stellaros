@@ -312,16 +312,17 @@ impl Mise {
         let link = |p| format!("/usr/local/bin/{p}");
         self.programs.iter().map(link)
     }
+    fn is_ours(link: &str) -> bool {
+        fs::read_link(link).is_ok_and(|to| to == Path::new("/usr/bin/mise"))
+    }
     /// A program with that name that is not ours.
     fn in_the_way(&self) -> Option<String> {
-        self.links().find(|l| {
-            fs::symlink_metadata(l).is_ok()
-                && !fs::read_link(l).is_ok_and(|to| to == Path::new("/usr/bin/mise"))
-        })
+        self.links()
+            .find(|l| fs::symlink_metadata(l).is_ok() && !Self::is_ours(l))
     }
     fn there(&self, user: &str) -> Result<bool> {
         let script = "test -f .config/mise/conf.d/$0 && gone=$(mise ls --current --missing) && test -z \"$gone\"";
-        Ok(self.links().all(|l| Path::new(&l).exists())
+        Ok(self.links().all(|l| Self::is_ours(&l))
             && run(as_user(user, "sh")?.args(["-c", script, self.file])).is_ok())
     }
     fn add(&self, user: &str) -> Result<()> {
@@ -352,13 +353,20 @@ impl Part {
     }
     /// `user` is who the agents run as.
     pub fn state(&self, user: &str) -> State {
+        if self.mise().is_some() && !machine::is_root() && machine::me().is_ok_and(|me| me != user)
+        {
+            return State::No(format!(
+                "only root can see what {user} has: start with sudo"
+            ));
+        }
         let there = installed(self.packages)
             && match self.id {
                 "swap" => machine::memory_gb("SwapTotal:") > 0.0,
                 "awake" => sleeps_never(),
                 "updates" => updates_itself(),
                 // Ubuntu's own package is there on a desktop, but it is the snap.
-                "firefox" => !snap_firefox(),
+                "firefox" => !snap_firefox() && Path::new(BROWSER_UPDATES.0).exists(),
+                "chrome" => Path::new(BROWSER_UPDATES.0).exists(),
                 _ => self.mise().is_none_or(|m| m.there(user).unwrap_or(false)),
             };
         if there {
@@ -385,14 +393,12 @@ impl Part {
             "firefox" => {
                 add_source("mozilla")?;
                 write(FIREFOX)?;
-                write(BROWSER_UPDATES)?;
             }
             "chrome" => {
                 // Google's package brings its own source, so apt keeps it up to date.
                 machine::install(&["curl", "ca-certificates"])?;
                 fs::create_dir_all("/var/lib/stellaros")?;
                 run(Command::new("curl").args(["-fsSL", "--proto", "=https", "-o", DEB, CHROME]))?;
-                write(BROWSER_UPDATES)?;
                 return Ok(vec![DEB]);
             }
             _ => {}
@@ -405,7 +411,7 @@ impl Part {
         if self.state(user) == State::On {
             return Ok(());
         }
-        if !installed(self.packages) || self.id == "firefox" {
+        if !installed(self.packages) || (self.id == "firefox" && snap_firefox()) {
             machine::install(&self.prepare()?)?;
             let _ = fs::remove_file(DEB);
             changed(format!("installed {}", self.packages.join(", ")));
@@ -417,6 +423,11 @@ impl Part {
             m.add(user)?;
         }
         match self.id {
+            // Also for a browser that was there already.
+            "chrome" | "firefox" if !Path::new(BROWSER_UPDATES.0).exists() => {
+                write(BROWSER_UPDATES)?;
+                changed("security updates include Chrome and Firefox");
+            }
             "swap" => make_swap()?,
             "awake" => {
                 run(Command::new("systemctl").arg("mask").args(SLEEP))?;
