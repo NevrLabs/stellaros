@@ -12,9 +12,14 @@ def sh(cmd, ok=True):
     return p
 
 
+# an install that takes too long says nothing itself: is it waiting for a lock, downloading, or stuck in a package?
+APT = """date; ps -eo pid,ppid,etimes,stat,wchan:20,args --forest | grep -E '[a]pt|[d]pkg|[u]nattended'; sudo fuser -v /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock 2>&1
+sudo ls -lt /var/cache/apt/archives/partial /var/lib/apt/lists/partial 2>&1 | head -20; sudo tail -n 12 /var/log/apt/history.log; sudo tail -n 25 /var/log/apt/term.log; sudo ss -tnp | grep -E 'apt|http'"""
+
+
 def check(what, good, p):
     print("ok  " if good else "FAIL", what, flush=True)
-    if not good: sys.exit(f"{p.returncode}\n{p.stdout}\n{p.stderr}")
+    if not good: print(sh(APT, ok=False).stdout, flush=True); sys.exit(f"{p.returncode}\n{p.stdout}\n{p.stderr}")
 
 
 def level(name): return {c["name"]: c["level"] for c in json.loads(sh(f"sudo {BIN} check --json", ok=False).stdout)["checks"]}.get(name)
