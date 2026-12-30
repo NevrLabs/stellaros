@@ -34,6 +34,23 @@ pub struct Disk {
     pub wipe: Wipe,
 }
 
+#[cfg(test)]
+impl Disk {
+    pub fn example(path: &str, id: &str, wipe: Wipe) -> Disk {
+        Disk {
+            path: path.into(),
+            model: "Example".into(),
+            id: id.into(),
+            wwn: String::new(),
+            size: 2_000_000_000_000,
+            used: Some(900_000_000_000),
+            holds: "ext4 \"photos\"".into(),
+            parts: vec!["sdb1  ext4".into()],
+            wipe,
+        }
+    }
+}
+
 /// What the kernel says.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Look {
@@ -100,6 +117,8 @@ fn disk(v: &Value, look: Look) -> Disk {
         "in use: a container, RAID, LVM or a storage pool".into()
     } else if !own.is_empty() {
         own
+    } else if parts.len() == 1 {
+        children(v).map(content).collect()
     } else if !parts.is_empty() {
         format!("{} partitions", parts.len())
     } else if !word(v, "pttype").is_empty() {

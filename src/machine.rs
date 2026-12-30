@@ -109,6 +109,14 @@ pub fn fs_of(folder: &str) -> String {
 fn fs_type() -> String {
     fs_of(AGENTS)
 }
+/// Then there is nothing to choose. Without the folder, what it would be made on counts.
+pub fn agents_have_disk() -> bool {
+    Path::new(IMAGE).exists()
+        || match fs_type().as_str() {
+            "" => fs_of("/srv") == "btrfs",
+            fs => fs == "btrfs",
+        }
+}
 pub fn install(packages: &[&str]) -> Result<()> {
     eprintln!("installing {} ...", packages.join(", "));
     run(Command::new("apt-get").args(["update", "-q"]))?;
@@ -121,9 +129,8 @@ pub fn install(packages: &[&str]) -> Result<()> {
 }
 /// How much this system's disk can give away and keep 20% free, if `extra` is freed first.
 pub fn room(extra: u64) -> Result<u64> {
-    let folder = Path::new(IMAGE).parent().unwrap_or(Path::new("/"));
-    fs::create_dir_all(folder)?;
-    let (avail, total) = space(folder)?;
+    let ours = Path::new(IMAGE).parent().filter(|p| p.is_dir());
+    let (avail, total) = space(ours.unwrap_or(Path::new("/var/lib")))?;
     Ok((avail + extra).saturating_sub(total / 5))
 }
 pub fn memory_gb(what: &str) -> f64 {
@@ -460,6 +467,7 @@ pub fn setup(
     // One at a time: two would install and make the image over each other.
     let lock = fs::File::create("/run/stellaros.lock")?;
     lock.lock()?;
+    fs::create_dir_all("/var/lib/stellaros")?;
     if let Some((path, confirm)) = disk {
         if fs_type() == "btrfs" || Path::new(IMAGE).exists() {
             return err(format!(

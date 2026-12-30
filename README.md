@@ -1,9 +1,16 @@
 # StellarOS
 
 Makes a Linux machine fit for coding agents, then gets out of the way. The [plan](docs/plan.md) has the whole picture: a
-setup program with a text interface, and later an image to install. What exists so far is the first part of that
-program. It runs on Ubuntu 22.04, 24.04 and
-26.04, and on Debian 12 and 13.
+setup program, and later an image to install. What exists so far is the first part of that program. It runs on
+Ubuntu 22.04, 24.04 and 26.04, and on Debian 12 and 13.
+
+```bash
+sudo stellaros                     # look, choose and set up on screen. Changes nothing before you apply it
+```
+
+![The last of its four screens: every change, where it is made, and how to undo it](docs/screens/review.png)
+
+The same as commands, for scripts:
 
 ```bash
 stellaros check                    # what is missing. Changes nothing, needs no root
