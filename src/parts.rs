@@ -24,21 +24,33 @@ pub struct Part {
     pub id: &'static str,
     pub name: &'static str,
     pub about: &'static str,
+    /// The same for a narrow box.
+    #[serde(skip)]
+    pub short: &'static str,
+    #[serde(skip)]
+    pub group: &'static str,
+    /// Where it changes something, and how to undo that.
+    #[serde(skip)]
+    pub place: &'static str,
+    #[serde(skip)]
+    pub undo: &'static str,
+    /// Good for nearly every machine.
+    #[serde(skip)]
+    pub advised: bool,
     #[serde(skip)]
     packages: &'static [&'static str],
 }
 
 pub const PARTS: [Part; 6] = [
     Part {
-        id: "tools",
-        name: "Small tools",
-        about: "ripgrep, jq, fdfind",
-        packages: &["ripgrep", "jq", "fd-find"],
-    },
-    Part {
         id: "x11",
-        name: "Agent screens, X11",
-        about: "Xvnc and Openbox. Installed, not started",
+        name: "X11 screens",
+        about: "Xvnc and Openbox, for agents. Installed, not started",
+        short: "Xvnc and Openbox",
+        group: "Screens",
+        place: "packages",
+        undo: "remove packages",
+        advised: true,
         packages: &[
             "tigervnc-standalone-server",
             "openbox",
@@ -49,8 +61,13 @@ pub const PARTS: [Part; 6] = [
     },
     Part {
         id: "wayland",
-        name: "Agent screens, Wayland",
-        about: "labwc and wayvnc, X11 apps too. Installed, not started",
+        name: "Wayland screens",
+        about: "labwc and wayvnc, for agents, X11 apps too. Installed, not started",
+        short: "labwc and wayvnc",
+        group: "Screens",
+        place: "packages",
+        undo: "remove packages",
+        advised: true,
         packages: &[
             "labwc",
             "wayvnc",
@@ -61,21 +78,47 @@ pub const PARTS: [Part; 6] = [
         ],
     },
     Part {
+        id: "tools",
+        name: "Small tools",
+        about: "ripgrep, jq, fdfind",
+        short: "rg, jq, fdfind",
+        group: "Dependencies",
+        place: "packages",
+        undo: "remove packages",
+        advised: true,
+        packages: &["ripgrep", "jq", "fd-find"],
+    },
+    Part {
         id: "swap",
         name: "Swap",
         about: "up to 8 GB, so one greedy build kills nothing",
+        short: "up to 8 GB",
+        group: "Running it",
+        place: "/var/lib/stellaros",
+        undo: "swapoff, fstab",
+        advised: true,
         packages: &[],
     },
     Part {
         id: "awake",
         name: "Never sleep",
         about: "for a machine that works while you are away",
+        short: "for a server",
+        group: "Running it",
+        place: "systemd",
+        undo: "systemctl unmask",
+        advised: false,
         packages: &[],
     },
     Part {
         id: "updates",
         name: "Security updates",
         about: "by themselves, every day",
+        short: "automatic, daily",
+        group: "Running it",
+        place: "/etc/apt/apt.conf.d",
+        undo: "switch off there",
+        advised: true,
         packages: &["unattended-upgrades"],
     },
 ];
@@ -178,7 +221,7 @@ impl Part {
 }
 
 /// Do all these units have this state? For anything but "enabled" the exit code says failure, so look at the output only.
-fn units(ask: &str, state: &str, names: &[&str]) -> bool {
+pub fn units(ask: &str, state: &str, names: &[&str]) -> bool {
     Command::new("systemctl")
         .arg(ask)
         .args(names)
@@ -232,6 +275,7 @@ pub fn swap_gb(planned: u64) -> Result<u64> {
 }
 
 fn make_swap() -> Result<()> {
+    fs::create_dir_all("/var/lib/stellaros")?;
     let gb = swap_gb(0)?;
     // Whoever can read it can read the memory of every program.
     fs::OpenOptions::new()

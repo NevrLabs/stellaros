@@ -1,13 +1,16 @@
 mod disks;
 mod machine;
 mod parts;
+mod tui;
 mod upgrade;
 
 use machine::Level;
+use std::io::IsTerminal;
 use std::process::{Command, ExitCode, Stdio};
 
 const HELP: &str = "stellaros: makes a Linux machine fit for coding agents, then gets out of the way
 
+  sudo stellaros                    look, choose and set up on screen. Changes nothing before you apply it
   stellaros check [--json]          what is missing. Changes nothing
   sudo stellaros setup [--size GB]  set it up. --size: how much of this disk agents may use, if they have none of their own
   sudo stellaros disks              which disks there are, and which could be wiped for agents
@@ -17,7 +20,7 @@ const HELP: &str = "stellaros: makes a Linux machine fit for coding agents, then
   sudo stellaros setup --with A,B   set those up too
   sudo stellaros upgrade [--yes]    to the next Ubuntu or Debian release. Without --yes it only says what would happen
 
-check and setup take --user NAME: who the agents run as. Default: you.";
+The screens, check and setup take --user NAME: who the agents run as. Default: you.";
 
 #[derive(Debug)]
 struct Error(String);
@@ -35,6 +38,16 @@ impl From<std::io::Error> for Error {
 }
 fn err<T>(m: impl Into<String>) -> Result<T> {
     Err(Error(m.into()))
+}
+
+/// As one word for the shell, whatever is in it: people copy the commands we show.
+fn quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:,=+@".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.into()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
 }
 
 /// Runs a program to its end. Its error output becomes our error.
@@ -100,6 +113,21 @@ fn go() -> Result<bool> {
             .map_or_else(machine::me, Ok)
     };
     match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() => {
+            match tui::start(user()?)? {
+                tui::End::Quit => Ok(true),
+                tui::End::Upgrade => upgrade::upgrade(false).map(|()| true),
+                tui::End::Apply(plan) => {
+                    println!("{}\n", plan.command());
+                    let disk = plan
+                        .disk
+                        .as_ref()
+                        .map(|(d, id)| (d.as_str(), Some(id.as_str())));
+                    machine::setup(&plan.user, plan.size, disk, &parts::find(&plan.with)?)?;
+                    report(&plan.user, false)
+                }
+            }
+        }
         [] => {
             println!("{HELP}");
             Ok(true)
@@ -125,7 +153,7 @@ fn go() -> Result<bool> {
         ["disks"] => {
             for d in disks::list()? {
                 let (mark, more) = match d.wipe {
-                    disks::Wipe::Asks => ("ask", format!(". To wipe it: --wipe {}", d.id)),
+                    disks::Wipe::Asks => ("ask", format!(". To wipe it: --wipe {}", quote(&d.id))),
                     disks::Wipe::Never(why) if why == d.holds => ("no", String::new()),
                     disks::Wipe::Never(why) => ("no", format!(". {why}")),
                 };
