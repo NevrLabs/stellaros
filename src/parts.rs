@@ -1,10 +1,10 @@
 //! What a person can choose on top of the basics. Each part knows whether it is there, and checks itself after it is added.
 
 use crate::machine::{self, GB, changed, fs_of, room};
-use crate::{Error, Result, disks, err, run, upgrade};
+use crate::{Result, disks, err, run, upgrade};
 use serde::Serialize;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -33,10 +33,27 @@ struct Mise {
     /// In ~/.config/mise/conf.d. Never overwritten: the person may want another version.
     file: &'static str,
     config: &'static str,
-    /// Linked in /usr/local/bin, so that they are found without a login too, as by a service. The link finds the
-    /// version for the folder it is started in. Who has none gets the system's own, if there is one.
+    /// Linked in /usr/local/bin, so that they are found without a login too, as by a service.
     programs: &'static [&'static str],
 }
+/// What the links lead to. mise finds the version for the folder it is started in, so an agent's file there decides
+/// what runs: never for root. If mise has nothing, it looks for the next program of that name and can find this again,
+/// as the same process.
+const RUNNER: (&str, &str) = (
+    "/usr/local/lib/stellaros/run",
+    r#"#!/bin/sh
+# From stellaros: the languages of the user the agents run as. Root and all others get the system's own.
+name=${0##*/}
+mine=$HOME/.local/share/mise/shims/$name
+if [ "$(id -u)" != 0 ] && [ -x "$mine" ] && [ "$STELLAROS_RUN" != "$$ $name" ]; then
+  export STELLAROS_RUN="$$ $name"
+  exec "$mine" "$@"
+fi
+[ -x "/usr/bin/$name" ] && exec "/usr/bin/$name" "$@"
+echo "$name is not there for $(id -un), only for the user the agents run as" >&2
+exit 127
+"#,
+);
 const LANGUAGES: Mise = Mise {
     file: "stellaros-languages.toml",
     config: r#"[tools]
@@ -166,7 +183,7 @@ pub const PARTS: [Part; 10] = [
         about: "current versions, and uv gets Python. A project that asks for another version gets it",
         short: "uv gets Python",
         group: "Dependencies",
-        place: "~/.config/mise",
+        place: "~/.config, /usr/local",
         undo: "see the README",
         advised: true,
         // Node does not start without libatomic1, and Debian 12 does not have it.
@@ -178,7 +195,7 @@ pub const PARTS: [Part; 10] = [
         about: "stable Rust, a C compiler, and one build cache for all projects",
         short: "one build cache",
         group: "Dependencies",
-        place: "~/.config/mise",
+        place: "~/.config, /usr/local",
         undo: "see the README",
         advised: true,
         packages: &["mise", "build-essential", "pkg-config"],
@@ -189,8 +206,8 @@ pub const PARTS: [Part; 10] = [
         about: "from Google. Also brings what Playwright's own Chromium needs to run",
         short: "for Playwright too",
         group: "Browsers",
-        place: "packages",
-        undo: "remove package",
+        place: "packages, /etc/apt",
+        undo: "see the README",
         advised: true,
         packages: &["google-chrome-stable"],
     },
@@ -200,8 +217,8 @@ pub const PARTS: [Part; 10] = [
         about: "from Mozilla, not as a snap",
         short: "not as a snap",
         group: "Browsers",
-        place: "packages",
-        undo: "remove package",
+        place: "packages, /etc/apt",
+        undo: "see the README",
         advised: false,
         packages: &["firefox"],
     },
@@ -277,9 +294,15 @@ fn installed(packages: &[&str]) -> bool {
 /// Runs this as that user, so that nothing in their home can lead root somewhere else.
 fn as_user(user: &str, program: &str) -> Result<Command> {
     let line = run(Command::new("getent").args(["passwd", user]))?;
-    let Some(home) = line.split(':').nth(5) else {
-        return Err(Error(format!("{user} has no home folder")));
-    };
+    let home = line.split(':').nth(5).unwrap_or_default();
+    if !Path::new(home).is_dir() {
+        return err(format!("{user} has no home folder"));
+    }
+    if !machine::is_root() && machine::me()? != user {
+        return err(format!(
+            "only root can see what {user} has: start with sudo"
+        ));
+    }
     let mut c = if machine::is_root() {
         let mut c = Command::new("/usr/sbin/runuser");
         c.args(["-u", user, "--", program]);
@@ -313,25 +336,29 @@ impl Mise {
         self.programs.iter().map(link)
     }
     fn is_ours(link: &str) -> bool {
-        fs::read_link(link).is_ok_and(|to| to == Path::new("/usr/bin/mise"))
+        fs::read_link(link).is_ok_and(|to| to == Path::new(RUNNER.0))
     }
     /// A program with that name that is not ours.
     fn in_the_way(&self) -> Option<String> {
         self.links()
             .find(|l| fs::symlink_metadata(l).is_ok() && !Self::is_ours(l))
     }
+    /// An error if that cannot be told, or can never be.
     fn there(&self, user: &str) -> Result<bool> {
+        let mut shell = as_user(user, "sh")?;
         let script = "test -f .config/mise/conf.d/$0 && gone=$(mise ls --current --missing) && test -z \"$gone\"";
         Ok(self.links().all(|l| Self::is_ours(&l))
-            && run(as_user(user, "sh")?.args(["-c", script, self.file])).is_ok())
+            && run(shell.args(["-c", script, self.file])).is_ok())
     }
     fn add(&self, user: &str) -> Result<()> {
         let script = "mkdir -p .config/mise/conf.d && cd .config/mise/conf.d && { test -f $0 || printf %s \"$1\" >$0; }";
         run(as_user(user, "sh")?.args(["-c", script, self.file, self.config]))?;
         eprintln!("installing what ~/.config/mise asks for. This can take minutes ...");
         run(as_user(user, "mise")?.args(["install", "--yes"]))?;
-        for l in self.links().filter(|l| !Path::new(l).exists()) {
-            std::os::unix::fs::symlink("/usr/bin/mise", l)?;
+        write(RUNNER)?;
+        fs::set_permissions(RUNNER.0, fs::Permissions::from_mode(0o755))?;
+        for l in self.links().filter(|l| !Self::is_ours(l)) {
+            std::os::unix::fs::symlink(RUNNER.0, l)?;
         }
         write(LOGIN)?;
         changed(format!(
@@ -353,12 +380,11 @@ impl Part {
     }
     /// `user` is who the agents run as.
     pub fn state(&self, user: &str) -> State {
-        if self.mise().is_some() && !machine::is_root() && machine::me().is_ok_and(|me| me != user)
-        {
-            return State::No(format!(
-                "only root can see what {user} has: start with sudo"
-            ));
-        }
+        let mise = match self.mise().map(|m| m.there(user)) {
+            Some(Err(e)) => return State::No(e.0),
+            Some(Ok(there)) => there,
+            None => true,
+        };
         let there = installed(self.packages)
             && match self.id {
                 "swap" => machine::memory_gb("SwapTotal:") > 0.0,
@@ -367,7 +393,7 @@ impl Part {
                 // Ubuntu's own package is there on a desktop, but it is the snap.
                 "firefox" => !snap_firefox() && Path::new(BROWSER_UPDATES.0).exists(),
                 "chrome" => Path::new(BROWSER_UPDATES.0).exists(),
-                _ => self.mise().is_none_or(|m| m.there(user).unwrap_or(false)),
+                _ => mise,
             };
         if there {
             return State::On;
@@ -553,6 +579,9 @@ mod tests {
 
     #[test]
     fn security_updates_come_last() {
+        let found = find("updates,tools", "me").unwrap();
+        let ids: Vec<_> = found.iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["tools", "updates"]);
         assert_eq!(PARTS.last().map(|p| p.id), Some("updates"));
     }
 }

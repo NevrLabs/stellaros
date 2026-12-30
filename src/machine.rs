@@ -158,8 +158,12 @@ pub fn install(packages: &[&str]) -> Result<()> {
     run(Command::new("apt-get").args(["update", "-q"]))?;
     run(Command::new("apt-get")
         .args(["install", "-y", "-q", "--no-install-recommends"])
-        // Only where the person or we prefer a package source with a lower number, as for Firefox.
-        .arg("--allow-downgrades")
+        // Ubuntu's own Firefox, which is the snap, has a higher number than Mozilla's. Nothing else may go back.
+        .args(
+            packages
+                .contains(&"firefox")
+                .then_some("--allow-downgrades"),
+        )
         .args(["-o", "DPkg::Lock::Timeout=600"])
         .args(packages)
         .env("DEBIAN_FRONTEND", "noninteractive"))

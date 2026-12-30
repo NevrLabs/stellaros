@@ -37,8 +37,8 @@ With `--with` it also sets up what you choose, and then checks that it is there:
 - **Languages** (`languages`): Node, Bun, Go, and uv, which gets Python. **Rust** (`rust`) with a C compiler and
   [kache](https://github.com/kunobi-ninja/kache), one build cache for all projects, on the agents' disk.
   [mise](https://mise.jdx.dev) keeps them in the home of the user the agents run as, and `mise upgrade` renews them. A
-  project's own `.nvmrc`, `go.mod`, `rust-toolchain.toml` or `mise.toml` decides which version it gets. Other users keep
-  what they have.
+  project's own `.nvmrc`, `go.mod`, `rust-toolchain.toml` or `mise.toml` decides which version it gets. Root and
+  all other users keep what they have.
 - **Browsers:** Chrome (`chrome`), which also brings what Playwright's own Chromium needs to run, and Firefox (`firefox`)
   from Mozilla, not the snap. On Ubuntu 26.04 Firefox reports that one layer of its sandbox is off.
 - **Screens for agents:** programs for X11 or Wayland (`x11`, `wayland`). They are only installed; whatever runs the
@@ -68,13 +68,28 @@ sudo rm /var/lib/stellaros/agents.btrfs /etc/systemd/system/stellaros-storage.se
 If you chose Rust, its build cache is on that disk too: `kache daemon stop` first.
 
 To take the languages and Rust back, as the user the agents run as. This removes everything mise has installed for that
-user; `rustup self uninstall` before it removes Rust itself:
+user; `rustup self uninstall` before it removes Rust itself. **If you had mise or kache before, leave out the lines that
+say so:**
 
 ```bash
-rm -rf ~/.config/mise/conf.d/stellaros-*.toml ~/.local/share/mise ~/.local/state/mise ~/.cache/mise
-sudo find /usr/local/bin -lname /usr/bin/mise -delete
-sudo rm -f /etc/profile.d/stellaros-mise.sh /etc/kache/config.toml
-sudo apt remove mise
+rm -rf ~/.config/mise/conf.d/stellaros-*.toml
+sudo find /usr/local/bin -lname /usr/local/lib/stellaros/run -delete
+sudo rm -rf /usr/local/lib/stellaros /etc/profile.d/stellaros-mise.sh
+sudo rm -f /etc/kache/config.toml                               # not if you had kache
+rm -rf ~/.local/share/mise ~/.local/state/mise ~/.cache/mise    # not if you had mise
+sudo extrepo disable mise                                       # not if you had mise
+sudo apt remove mise                                            # not if you had mise
+```
+
+To take the browsers back. If you keep one, leave out its lines, and the last one:
+
+```bash
+sudo apt remove google-chrome-stable
+sudo rm -f /etc/apt/sources.list.d/google-chrome.*
+sudo apt remove firefox
+sudo extrepo disable mozilla
+sudo rm -f /etc/apt/preferences.d/stellaros-firefox
+sudo rm -f /etc/apt/apt.conf.d/52stellaros-browsers
 ```
 
 For the kernel limits, delete `/etc/sysctl.d/90-stellaros.conf` and restart.
