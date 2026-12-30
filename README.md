@@ -85,7 +85,7 @@ To take Chrome back, if you did not have it before:
 
 ```bash
 sudo apt remove google-chrome-stable
-sudo rm -f /etc/apt/sources.list.d/google-chrome.*
+sudo rm -f /etc/apt/sources.list.d/google-chrome.* /etc/default/google-chrome
 ```
 
 To take Firefox back, if you did not have Mozilla's before:

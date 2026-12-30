@@ -16,7 +16,9 @@ const BROWSER_UPDATES: (&str, &str) = (
     "/etc/apt/apt.conf.d/52stellaros-browsers",
     "Unattended-Upgrade::Origins-Pattern { \"site=dl.google.com\"; \"site=packages.mozilla.org\"; };\n",
 );
-const DEB: &str = "/var/lib/stellaros/chrome.deb";
+pub const DEB: &str = "/var/lib/stellaros/chrome.deb";
+/// Here Google's package remembers that it added its source once, and then never does again, even if it is gone.
+const CHROME_ONCE: &str = "/etc/default/google-chrome";
 const CHROME: &str = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
 /// Ubuntu's own package of that name only fetches the snap, and has a higher number.
 const FIREFOX: (&str, &str) = (
@@ -333,10 +335,14 @@ fn write(file: (&str, &str)) -> Result<()> {
     }
     Ok(fs::write(file.0, file.1)?)
 }
+/// Does apt get packages from there? Also if it has not fetched its list yet.
+fn has_source(site: &str) -> bool {
+    run(Command::new("apt-get").args(["update", "--print-uris"])).is_ok_and(|o| o.contains(site))
+}
 /// Debian's own list of package sources of other makers, with their keys.
 fn add_source(name: &str, site: &str) -> Result<()> {
     // Twice the same source with another key file, and apt refuses to do anything at all.
-    if run(Command::new("apt-get").arg("indextargets"))?.contains(site) {
+    if has_source(site) {
         return Ok(());
     }
     machine::install(&["extrepo", "ca-certificates"])?;
@@ -393,6 +399,14 @@ impl Part {
             _ => None,
         }
     }
+    /// Where its updates come from.
+    fn site(&self) -> Option<&'static str> {
+        match self.id {
+            "chrome" => Some("dl.google.com"),
+            "firefox" => Some("packages.mozilla.org"),
+            _ => None,
+        }
+    }
     /// `user` is who the agents run as.
     pub fn state(&self, user: &str) -> State {
         let mise = match self.mise().map(|m| m.there(user)) {
@@ -401,11 +415,12 @@ impl Part {
             None => true,
         };
         let there = installed(self.packages)
+            && self.site().is_none_or(has_source)
             && match self.id {
                 "swap" => machine::memory_gb("SwapTotal:") > 0.0,
                 "awake" => sleeps_never(),
                 "updates" => updates_itself(),
-                "firefox" => firefox_is("@mozilla.com") && Path::new(BROWSER_UPDATES.0).exists(),
+                "firefox" => firefox_is_mozillas() && Path::new(BROWSER_UPDATES.0).exists(),
                 "chrome" => Path::new(BROWSER_UPDATES.0).exists(),
                 _ => mise,
             };
@@ -421,9 +436,7 @@ impl Part {
             }
             // On an Ubuntu desktop the snap is there, and makes way. Any other is the person's own.
             ("firefox", ..)
-                if installed(self.packages)
-                    && !firefox_is("snap")
-                    && !firefox_is("@mozilla.com") =>
+                if installed(self.packages) && !firefox_is_snap() && !firefox_is_mozillas() =>
             {
                 State::No(
                     "another Firefox is there already, not from Mozilla. Remove it first".into(),
@@ -446,6 +459,9 @@ impl Part {
             }
             "chrome" => {
                 // Google's package brings its own source, so apt keeps it up to date.
+                if !has_source("dl.google.com") && Path::new(CHROME_ONCE).exists() {
+                    fs::remove_file(CHROME_ONCE)?;
+                }
                 machine::install(&["curl", "ca-certificates"])?;
                 fs::create_dir_all("/var/lib/stellaros")?;
                 run(Command::new("curl").args(["-fsSL", "--proto", "=https", "-o", DEB, CHROME]))?;
@@ -461,7 +477,11 @@ impl Part {
         if self.state(user) == State::On {
             return Ok(());
         }
-        if !installed(self.packages) || (self.id == "firefox" && firefox_is("snap")) {
+        // A browser without its source never gets an update.
+        if !installed(self.packages)
+            || self.site().is_some_and(|s| !has_source(s))
+            || (self.id == "firefox" && firefox_is_snap())
+        {
             machine::install(&self.prepare()?)?;
             let _ = fs::remove_file(DEB);
             changed(format!("installed {}", self.packages.join(", ")));
@@ -521,10 +541,15 @@ pub fn units(ask: &str, state: &str, names: &[&str]) -> bool {
         })
 }
 
-/// Is this in the version or the maker of the Firefox package?
-fn firefox_is(word: &str) -> bool {
-    let ask = ["-W", "-f", "${Version} ${Maintainer}", "firefox"];
-    run(Command::new("dpkg-query").args(ask)).is_ok_and(|v| v.contains(word))
+fn firefox(field: &str) -> String {
+    run(Command::new("dpkg-query").args(["-W", "-f", field, "firefox"])).unwrap_or_default()
+}
+/// Ubuntu's package that only fetches the snap.
+fn firefox_is_snap() -> bool {
+    firefox("${Version}").starts_with("1:1snap")
+}
+fn firefox_is_mozillas() -> bool {
+    firefox("${Maintainer}").ends_with("@mozilla.com>")
 }
 
 pub fn sleeps_never() -> bool {

@@ -4,7 +4,7 @@ use crate::parts::{self, Part};
 use crate::{Error, Result, disks, err, run, upgrade};
 use serde::Serialize;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -158,6 +158,12 @@ pub fn install(packages: &[&str]) -> Result<()> {
     run(Command::new("apt-get").args(["update", "-q"]))?;
     run(Command::new("apt-get")
         .args(["install", "-y", "-q", "--no-install-recommends"])
+        // Only then does Google's package look at its source again.
+        .args(
+            packages
+                .contains(&crate::parts::DEB)
+                .then_some("--reinstall"),
+        )
         // Ubuntu's own Firefox, which is the snap, has a higher number than Mozilla's. Nothing else may go back.
         .args(
             packages
@@ -636,6 +642,12 @@ fn make_image(size_gb: u64) -> Result<()> {
     }
     let tmp = format!("{IMAGE}.new"); // only a finished image gets the real name
     let _ = fs::remove_file(&tmp);
+    // From the start: who has opened it once can read on, whatever its mode is later.
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
     let made = run(Command::new("fallocate").args(["-l", &size.to_string(), &tmp]))
         .and_then(|_| run(Command::new("mkfs.btrfs").args(["-q", "-K", &tmp])));
     if let Err(e) = made {

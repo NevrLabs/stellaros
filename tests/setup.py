@@ -58,7 +58,18 @@ p = setup("--size", "2", "--user", "root"); check("agents never run as root", p.
 p = setup("--size", "999999"); check("the system disk keeps 20% free", p.returncode and "At most" in p.stderr and not os.path.exists(IMAGE), p)
 sh(f"sudo mkdir -p {AGENTS} && sudo touch {AGENTS}/mine"); p = setup("--size", "2"); check("files that are in the way are not hidden", p.returncode and "Move them away" in p.stderr, p); sh(f"sudo rm {AGENTS}/mine")
 p = setup(); check("asks for a size", p.returncode and "--size" in p.stderr, p)
-p = setup("--size", "2"); check("sets the machine up", p.returncode == 0 and "Ready" in p.stdout, p)
+modes, busy = set(), True
+
+
+def peek():
+    while busy:
+        try: modes.add(oct(os.stat(IMAGE + ".new").st_mode & 0o777))
+        except OSError: pass
+
+
+peeking = threading.Thread(target=peek); peeking.start()
+p = setup("--size", "2"); busy = False; peeking.join(); check("nobody else can open the image while it is made", modes == {"0o600"}, subprocess.CompletedProcess("", 0, str(modes), ""))
+check("sets the machine up", p.returncode == 0 and "Ready" in p.stdout, p)
 p = setup(); check("again: changes nothing", p.returncode == 0 and not p.stdout.startswith("changed"), p)
 p = sh(f"btrfs -q subvolume create {AGENTS}/a && echo work > {AGENTS}/a/f && btrfs -q subvolume snapshot {AGENTS}/a {AGENTS}/b && btrfs -q subvolume delete {AGENTS}/b && cat {AGENTS}/a/f", ok=False); check("an ordinary user copies and deletes there", p.stdout == "work\n", p)
 p = sh("stat -c '%a %U' " + IMAGE + " || sudo stat -c '%a %U' " + IMAGE, ok=False); check("nobody else reads the image", p.stdout == "600 root\n", p)
@@ -126,7 +137,7 @@ if old: p = setup("--with", "wayland"); check("Wayland says what it needs", p.re
 # what GitHub's machines have already, and something of the person's own in the way
 sh("sudo rm -f /usr/local/bin/{node,npm,npx,bun,bunx,go,gofmt,uv,uvx}; echo mine | sudo tee /usr/local/bin/bun; sudo apt-get remove -y -q -o DPkg::Lock::Timeout=600 google-chrome-stable firefox; true")
 p = setup("--with", "tools,languages"); check("a program of your own is not replaced", p.returncode and "/usr/local/bin/bun is there already" in p.stderr and sh("cat /usr/local/bin/bun").stdout == "mine\n", p); sh("sudo rm /usr/local/bin/bun")
-sh("mkdir -p /tmp/ff/DEBIAN && printf 'Package: firefox\\nVersion: 999\\nArchitecture: all\\nMaintainer: me <me@example.org>\\nDescription: mine\\n' >/tmp/ff/DEBIAN/control && dpkg-deb -b /tmp/ff /tmp/ff.deb && sudo dpkg -i /tmp/ff.deb")
+sh("mkdir -p /tmp/ff/DEBIAN && printf 'Package: firefox\\nVersion: 999~snapshot\\nArchitecture: all\\nMaintainer: me <snapshot@example.org>\\nDescription: mine\\n' >/tmp/ff/DEBIAN/control && dpkg-deb -b /tmp/ff /tmp/ff.deb && sudo dpkg -i /tmp/ff.deb")
 p = setup("--with", "tools,firefox"); check("another Firefox of your own is left alone", p.returncode and "another Firefox is there already" in p.stderr and "changed" not in p.stdout, p); sh("sudo dpkg -r firefox")
 ALL = "updates,tools,languages,rust,chrome,firefox,x11,swap,awake" + ("" if old else ",wayland")
 p = setup("--with", ALL); check("sets up all options", p.returncode == 0 and all(state()[i] == "on" for i in ALL.split(",")), p)
@@ -145,6 +156,7 @@ check(f"a second Rust project reuses the first one's work: {b.stdout.strip()} ms
 for b, shot in ("google-chrome-stable", "--screenshot=a.png"), ("firefox", "--screenshot $PWD/a.png"): p = service(f"cd $(mktemp -d) && timeout 90 {b} --headless {shot} about:blank; file a.png; readlink -f $(command -v {b})"); check(f"{b} takes a picture, and is no snap", "PNG image" in p.stdout and "snap" not in p.stdout, p)
 p = sh("sudo timeout -k 5 60 unattended-upgrade --dry-run -v", ok=False); check("security updates include the browsers", "site=dl.google.com" in p.stdout + p.stderr and "site=packages.mozilla.org" in p.stdout + p.stderr, p)
 sh("sudo rm /etc/apt/apt.conf.d/52stellaros-browsers"); off = state()["chrome"]; p = setup("--with", "chrome"); check("a browser that was there already gets updates too", off == "-" and p.returncode == 0 and "changed  security updates include" in p.stdout and "changed  installed" not in p.stdout and state()["chrome"] == "on", p)
+for b, f in ("chrome", "google-chrome.*"), ("firefox", "extrepo_mozilla.*"): sh(f"sudo rm /etc/apt/sources.list.d/{f}"); off = state()[b]; p = setup("--with", b); check(f"{b} without its package source would never be updated: noticed and put right", off == "-" and p.returncode == 0 and state()[b] == "on", p)
 sh("sudo ln -sfn /bin/true /usr/local/bin/bun"); off = state()["languages"]; sh("sudo ln -sfn /usr/local/lib/stellaros/run /usr/local/bin/bun"); check("a replaced program is noticed", off == "no" and state()["languages"] == "on", p)
 sh("sudo rm /usr/local/lib/stellaros/run"); off = state()["languages"]; p = setup("--with", "languages"); check("a lost script behind the links is noticed and put back", off == "-" and p.returncode == 0 and service("node --version").returncode == 0, p)
 p = sh(f"{BIN} options --user other"); check("what another user has is not guessed", p.stdout.count("only root can see what other has") == 2, p)
