@@ -113,7 +113,7 @@ pub fn start(user: String) -> Result<End> {
             }
             Ok(Event::Paste(text)) if !app.small => {
                 if let Some(typed) = &mut app.typed {
-                    typed.push_str(text.trim());
+                    typed.push_str(&text.trim().replace(char::is_control, ""));
                 }
             }
             Ok(_) => {}
