@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Sets this machine up for real and breaks it in the ways that matter. Only on a throwaway machine, as a user with sudo."""
-import fcntl, json, os, pty, select, shlex, struct, subprocess, sys, termios
+import fcntl, json, os, pty, select, shlex, struct, subprocess, sys, termios, threading, time
 
 if not os.path.exists("/etc/stellaros-disposable"): sys.exit("refused: not a throwaway machine")
 BIN = shlex.quote(os.path.abspath(sys.argv[1])); AGENTS = "/srv/agents"; IMAGE = "/var/lib/stellaros/agents.btrfs"
@@ -14,12 +14,21 @@ def sh(cmd, ok=True):
 
 # an install that takes too long says nothing itself: is it waiting for a lock, downloading, or stuck in a package?
 APT = """date; ps -eo pid,ppid,etimes,stat,wchan:20,args --forest | grep -E '[a]pt|[d]pkg|[u]nattended'; sudo fuser -v /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock 2>&1
-sudo ls -lt /var/cache/apt/archives/partial /var/lib/apt/lists/partial 2>&1 | head -20; sudo tail -n 12 /var/log/apt/history.log; sudo tail -n 25 /var/log/apt/term.log; sudo ss -tnp | grep -E 'apt|http'"""
+sudo ls -lt /var/cache/apt/archives/partial /var/lib/apt/lists/partial 2>&1 | head -20; sudo tail -n 12 /var/log/apt/history.log; sudo tail -n 25 /var/log/apt/term.log; sudo tail -n 5 /var/log/unattended-upgrades/unattended-upgrades.log; sudo ss -tnp | grep -E 'apt|http'"""
+
+
+def watch():
+    while True:
+        time.sleep(10)
+        if sh("ps -C apt-get -o etimes= | awk '$1 > 60' | grep -q .", ok=False).returncode == 0: print("SLOW\n" + sh(APT, ok=False).stdout, flush=True); time.sleep(60)
+
+
+threading.Thread(target=watch, daemon=True).start()
 
 
 def check(what, good, p):
     print("ok  " if good else "FAIL", what, flush=True)
-    if not good: print(sh(APT, ok=False).stdout, flush=True); sys.exit(f"{p.returncode}\n{p.stdout}\n{p.stderr}")
+    if not good: sys.exit(f"{p.returncode}\n{p.stdout}\n{p.stderr}")
 
 
 def level(name): return {c["name"]: c["level"] for c in json.loads(sh(f"sudo {BIN} check --json", ok=False).stdout)["checks"]}.get(name)
@@ -63,11 +72,13 @@ loop = sh(f"findmnt -no SOURCE {AGENTS}").stdout.strip().removeprefix("/dev/"); 
 p = setup(); check("and taken back", p.returncode == 0 and level("image") == "ok", p)
 p = sh(f"cat {AGENTS}/a/f && sudo btrfs scrub start -B {AGENTS}", ok=False); check("with nothing damaged", p.returncode == 0 and p.stdout.startswith("work\n"), p)
 sh(f"sudo cp --reflink=auto {IMAGE} {IMAGE}.copy"); shared = "shared" in sh(f"sudo filefrag -v {IMAGE}").stdout; p = sh(f"sudo {BIN} check", ok=False); check(f"a copy that shares its space is noticed (this disk can: {shared})", shared == ("shares its space" in p.stdout), p); sh(f"sudo rm {IMAGE}.copy")
-sh("sudo systemctl is-enabled stellaros-storage && sudo systemctl disable stellaros-storage"); off = level("at the start"); p = setup(); check("a disk that would be gone after a restart is noticed and put right", off == "warn" and p.returncode == 0 and "mounted at every start" in p.stdout and level("at the start") is None, p); sh("sudo systemctl is-enabled stellaros-storage")
+for now, do in ("", "true"), (", also while it is not mounted", f"sudo umount {AGENTS}"):
+    sh(f"sudo systemctl is-enabled stellaros-storage && sudo systemctl disable stellaros-storage && {do}"); off = level("at the start"); p = setup(); check("a disk that would be gone after a restart is noticed and put right" + now, off == "warn" and p.returncode == 0 and "mounted at every start" in p.stdout and level("at the start") is None, p); sh("sudo systemctl is-enabled stellaros-storage")
 
 # undone, with the very commands from the README
 readme = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../README.md")).read(); undo = readme.split("To take that file back")[1].split("```bash\n")[1].split("```")[0]
-def undone(): p = sh("set -e\n" + undo, ok=False); check("the README says how to undo it", p.returncode == 0 and not os.path.exists(IMAGE) and "agents.btrfs" not in sh("sudo losetup --list; mount").stdout, p)
+def undone(): p = sh(undo, ok=False); check("the README says how to undo it", p.returncode == 0 and not os.path.exists(IMAGE) and "agents.btrfs" not in sh("sudo losetup --list; mount").stdout, p)
+busy = subprocess.Popen(["sleep", "600"], cwd=AGENTS); p = sh(undo, ok=False); check("and deletes nothing while something uses it", p.returncode and os.path.exists(IMAGE) and sh(f"cat {AGENTS}/a/f").stdout == "work\n", p); busy.kill(); busy.wait()
 undone(); p = screens("2 4\r"); check("the screens: a part of this system's disk", p.returncode == 0 and "changed  reserved" in p.stdout and level("image") == "ok", p); undone()
 
 # a btrfs disk of your own instead

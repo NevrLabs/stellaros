@@ -122,7 +122,10 @@ fn disk(v: &Value, look: Look) -> Disk {
     } else if !own.is_empty() {
         own
     } else if parts.len() == 1 {
-        children(v).map(content).collect()
+        match children(v).map(content).collect::<String>() {
+            unknown if unknown.is_empty() => "a partition of an unknown kind".into(),
+            known => known,
+        }
     } else if !parts.is_empty() {
         format!("{} partitions", parts.len())
     } else if !word(v, "pttype").is_empty() {
@@ -314,6 +317,11 @@ mod tests {
         let old = json!({"path": "/dev/vdb", "ptuuid": "\u{1b}1a2b", "model": "a\n\u{1b}[2Jb"});
         assert_eq!(disk(&old, Look::Free).id, "1a2b");
         assert_eq!(disk(&old, Look::Free).model, "a  [2Jb");
+        let odd = json!({"path": "/dev/sde", "children": [{"name": "sde1"}]});
+        assert_eq!(
+            disk(&odd, Look::Free).holds,
+            "a partition of an unknown kind"
+        );
         // Mounted, swap, deep below: whatever the kernel says.
         assert!(never(&part(json!(["/"])), Look::Free));
         assert!(never(&part(json!(["[SWAP]"])), Look::Free));

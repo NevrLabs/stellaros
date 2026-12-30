@@ -45,12 +45,13 @@ interrupted upgrade continues when you run it again. **There is no way back, so 
 
 There is no service that keeps running. The file with the agents' disk is attached once at every start.
 
-To take that file back, **with everything the agents have in it**:
+To take that file back, **with everything the agents have in it**, stop the agents first. If something still uses their
+disk, this stops before it deletes anything, and you can run it again:
 
 ```bash
-sudo systemctl disable --now stellaros-storage
-sudo umount /srv/agents
-sudo losetup -d $(sudo losetup -nO NAME -j /var/lib/stellaros/agents.btrfs)
+sudo systemctl disable --now stellaros-storage &&
+{ ! mountpoint -q /srv/agents || sudo umount /srv/agents; } &&
+sudo losetup -nO NAME -j /var/lib/stellaros/agents.btrfs | xargs -r sudo losetup -d &&
 sudo rm /var/lib/stellaros/agents.btrfs /etc/systemd/system/stellaros-storage.service /usr/local/bin/stellaros
 ```
 

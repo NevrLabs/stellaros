@@ -230,13 +230,23 @@ fn tools() -> Check {
 }
 
 fn storage(user: &str) -> Vec<Check> {
+    // Also while it is not mounted: `setup` puts this right in any case.
+    let start = (Path::new(IMAGE).exists() && !attached_at_start()).then(|| {
+        bad(
+            "at the start",
+            Level::Warn,
+            "nothing attaches the agents' disk, so it is gone after a restart",
+            SETUP,
+        )
+    });
     if fs_type() != "btrfs" {
-        return vec![bad(
+        let storage = bad(
             "storage",
             Level::Fail,
             format!("no btrfs at {AGENTS}, so agents cannot get instant copies"),
             "sudo stellaros setup --size 50 (GB, taken from this disk), or give them a disk of their own: sudo stellaros disks",
-        )];
+        );
+        return [storage].into_iter().chain(start).collect();
     }
     let mut v = vec![];
     let owner = fs::metadata(AGENTS).map_or(0, |m| m.uid());
@@ -265,14 +275,6 @@ fn storage(user: &str) -> Vec<Check> {
     }
     if let Some(l) = loop_device() {
         v.push(image_check(&l));
-        if is_ours(&l) && !attached_at_start() {
-            v.push(bad(
-                "at the start",
-                Level::Warn,
-                format!("{AGENTS} is mounted now, but gone after a restart"),
-                SETUP,
-            ));
-        }
     } else if mounted("TARGET") == AGENTS && !disks::in_fstab() {
         v.push(bad(
             "at the start",
@@ -281,6 +283,7 @@ fn storage(user: &str) -> Vec<Check> {
             "correct it there, or it is gone after a restart",
         ));
     }
+    v.extend(start);
     v.push(match space(Path::new(AGENTS)) {
         Ok((avail, size)) if avail >= size / 5 => ok(
             "space",
