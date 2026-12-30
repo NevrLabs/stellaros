@@ -27,6 +27,7 @@ sudo stellaros upgrade             # to the next Ubuntu or Debian release. Says 
   `--size` it is a file in `/var/lib/stellaros`, with its space reserved. With `--disk` it is a
   whole disk. If you mount a btrfs disk of your own there first, or your system disk is btrfs already, `setup` uses that.
 - **A disk is only wiped if you name it and type its serial number:** `--disk DEV --wipe SERIAL`, also if it looks empty.
+  For a disk without one, `sudo stellaros disks` shows what to type instead.
   A disk in use is never wiped, whatever you type: mounted, swap, RAID, LVM, ZFS, or used by a container.
 - **git and btrfs-progs.**
 - **Kernel limits** that many dev servers and browsers run into. It only raises them.
@@ -52,6 +53,8 @@ sudo umount /srv/agents
 sudo losetup -d $(sudo losetup -nO NAME -j /var/lib/stellaros/agents.btrfs)
 sudo rm /var/lib/stellaros/agents.btrfs /etc/systemd/system/stellaros-storage.service /usr/local/bin/stellaros
 ```
+
+For the kernel limits, delete `/etc/sysctl.d/90-stellaros.conf` and restart.
 
 ## Good to know
 

@@ -473,7 +473,6 @@ pub fn setup(
     // One at a time: two would install and make the image over each other.
     let lock = fs::File::create("/run/stellaros.lock")?;
     lock.lock()?;
-    fs::create_dir_all("/var/lib/stellaros")?;
     if let Some((path, confirm)) = disk {
         if fs_type() == "btrfs" || Path::new(IMAGE).exists() {
             return err(format!(
@@ -577,6 +576,7 @@ pub fn changed(what: impl std::fmt::Display) {
 }
 
 fn make_image(size_gb: u64) -> Result<()> {
+    fs::create_dir_all("/var/lib/stellaros")?;
     let room = room(0)?;
     let size = size_gb.saturating_mul(GB);
     if size_gb == 0 || size > room {

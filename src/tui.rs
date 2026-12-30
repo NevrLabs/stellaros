@@ -3,8 +3,11 @@
 use crate::disks::{self, Disk, Wipe};
 use crate::machine::{self, Check, GB, Level};
 use crate::parts::{self, Part, State};
-use crate::{Result, upgrade};
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crate::{Result, quote, upgrade};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
+use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint::*, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -37,12 +40,12 @@ pub struct Plan {
 }
 impl Plan {
     pub fn command(&self) -> String {
-        let mut c = format!("sudo stellaros setup --user {}", self.user);
+        let mut c = format!("sudo stellaros setup --user {}", quote(&self.user));
         if let Some(n) = self.size {
             c += &format!(" --size {n}");
         }
         if let Some((path, id)) = &self.disk {
-            c += &format!(" --disk {path} --wipe '{id}'");
+            c += &format!(" --disk {} --wipe {}", quote(path), quote(id));
         }
         if !self.with.is_empty() {
             c += &format!(" --with {}", self.with);
@@ -92,6 +95,8 @@ struct App {
 pub fn start(user: String) -> Result<End> {
     let mut app = App::look(user)?;
     let mut screen = ratatui::init();
+    // Else a line break in pasted text is an Enter, and Enter under Review applies.
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     let end = loop {
         match screen.draw(|f| app.draw(f)) {
             Ok(drawn) => app.small = too_small(drawn.area),
@@ -106,10 +111,16 @@ pub fn start(user: String) -> Result<End> {
                     break Ok(end);
                 }
             }
+            Ok(Event::Paste(text)) if !app.small => {
+                if let Some(typed) = &mut app.typed {
+                    typed.push_str(text.trim());
+                }
+            }
             Ok(_) => {}
             Err(e) => break Err(e.into()),
         }
     };
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     end
 }
@@ -258,10 +269,10 @@ impl App {
 
     /// Sign, what, where, and how to undo it.
     fn changes(&self) -> Vec<(char, String, String, &'static str)> {
-        let bad = |name: &str| {
+        let bad = |name: &str, least: Level| {
             self.checks
                 .iter()
-                .any(|c| c.name == name && c.level != Level::Ok)
+                .any(|c| c.name == name && c.level >= least)
         };
         let mut v = vec![];
         match self.place {
@@ -278,25 +289,35 @@ impl App {
             }
             Place::Part => {
                 let what = format!("Reserve {} GB for agents", self.size);
-                v.push(('+', what, "/var/lib/stellaros".into(), "delete it last"));
+                v.push(('+', what, "agents.btrfs".into(), "delete it last"));
                 let what = "Attach it at every start".into();
                 v.push(('+', what, "systemd".into(), "disable service"));
                 let what = "Install stellaros itself".into();
                 v.push(('+', what, "/usr/local/bin".into(), "delete that file"));
             }
-            Place::There if self.renews => {
-                let what = "Renew stellaros itself".into();
-                v.push(('~', what, "/usr/local/bin".into(), "run the old one"));
+            Place::There => {
+                if bad("storage", Level::Warn) {
+                    let what = "Set up the agents' folder".into();
+                    v.push(('~', what, machine::AGENTS.into(), "none needed"));
+                }
+                if bad("image", Level::Fail) {
+                    let what = "Reserve its space again".into();
+                    v.push(('~', what, "agents.btrfs".into(), "none needed"));
+                }
+                if self.renews {
+                    let what = "Renew stellaros itself".into();
+                    v.push(('~', what, "/usr/local/bin".into(), "run the old one"));
+                }
             }
-            Place::There | Place::Unknown => {}
+            Place::Unknown => {}
         }
-        if bad("tools") {
+        if bad("tools", Level::Warn) {
             let what = "Install git, btrfs-progs".into();
             v.push(('+', what, "packages".into(), "remove them"));
         }
-        if bad("kernel settings") {
+        if bad("kernel settings", Level::Warn) {
             let what = "Raise kernel limits".into();
-            v.push(('~', what, "/etc/sysctl.d".into(), "delete that file"));
+            v.push(('~', what, "90-stellaros.conf".into(), "delete that file"));
         }
         for (p, _, on) in &self.parts {
             if *on {
@@ -617,7 +638,7 @@ impl App {
 
     fn draw_review(&self, f: &mut Frame, area: Rect) {
         let plan = self.plan();
-        let narrow = area.width < 100;
+        let narrow = area.width < 112;
         let [top, command] = Layout::vertical([Fill(1), Length(5)]).areas(area);
         let [l, r] = Layout::horizontal([Fill(1), Length(if narrow { 26 } else { 34 })])
             .spacing(1)
@@ -819,9 +840,27 @@ mod tests {
         }
         assert!(s.contains("Attach it at every start"));
         a.place = Place::There;
-        assert!(!seen(&a, 80, 24).contains("Renew"));
+        let s = seen(&a, 80, 24);
+        assert!(!s.contains("Renew") && !s.contains("the agents' folder"));
+        a.checks
+            .push(machine::bad("storage", Level::Fail, "root's", "chown"));
+        assert!(seen(&a, 80, 24).contains("Set up the agents' folder"));
         a.renews = true;
         assert!(seen(&a, 80, 24).contains("Renew stellaros itself"));
+    }
+
+    #[test]
+    fn the_command_is_safe_to_copy() {
+        let plan = Plan {
+            user: "me".into(),
+            size: None,
+            disk: Some(("/dev/sdb".into(), "x'; reboot #".into())),
+            with: String::new(),
+        };
+        assert_eq!(
+            plan.command(),
+            r"sudo stellaros setup --user me --disk /dev/sdb --wipe 'x'\''; reboot #'"
+        );
     }
 
     #[test]

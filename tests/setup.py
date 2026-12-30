@@ -22,7 +22,7 @@ setup = lambda *a: sh(f"sudo {BIN} setup {' '.join(a)}", ok=False)
 
 
 def screens(keys):
-    """Runs the screens in a terminal of 100 by 30 and presses these keys, one by one. After five minutes they are stopped."""
+    """Runs the screens in a terminal of 100 by 30 and presses these keys, one by one. What it did not get to press is in args. After five minutes they are stopped."""
     me, other = pty.openpty(); fcntl.ioctl(other, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0)); out = b""
     p = subprocess.Popen(["bash", "-c", f"sudo timeout --foreground -s KILL 300 {BIN}"], stdin=other, stdout=other, stderr=other, start_new_session=True); os.close(other)
     while True:
@@ -113,8 +113,8 @@ ours = lambda: any(l.endswith("/stellaros/swap") or l == "/var/elsewhere/swap" f
 sh("sudo swapoff -a; set -- $(df -B1 --output=avail,size /var/lib/stellaros/ | tail -1); sudo fallocate -l $(($1 - $2 / 5)) /var/lib/stellaros/filler"); p = setup("--with", "swap"); check("a full disk: an older swap file of ours is used again", p.returncode == 0 and ours(), p); sh("sudo rm /var/lib/stellaros/filler")
 sh("sudo systemctl stop apt-daily.timer"); off = state()["updates"]; p = setup("--with", "updates"); check("a stopped timer for updates is noticed and started", off == "-" and p.returncode == 0 and state()["updates"] == "on", p)
 sh("echo 'APT::Periodic::Enable \"0\";' | sudo tee /etc/apt/apt.conf.d/99off"); off = state()["updates"]; p = setup("--with", "updates"); check("updates that something else switches off are not called on", off == "-" and p.returncode and "changed" in p.stdout and "switches it off" in p.stderr, p); sh("sudo rm /etc/apt/apt.conf.d/99off")
-p = screens("3 4q"); after = p.stdout.split("\x1b[?1049l")[-1]; check("the screens: looking around changes nothing", p.returncode == 0 and "changed" not in after and "Ready for agents." not in after, p)  # only what is said once they are closed: advice on them has such words too
-sh("sudo apt-get remove -y -q jq"); p = screens("3a4\r"); check("the screens: what is chosen there is set up", p.returncode == 0 and "--with tools" in p.stdout and "changed  installed ripgrep, jq" in p.stdout and state()["tools"] == "on", p)
+PASTE = "\x1b[200~a\r\x1b[201~"; p = screens([*"3 4", PASTE, "q"]); after = p.stdout.split("\x1b[?1049l")[-1]; check("the screens: looking around changes nothing, nor does a pasted line break", p.returncode == 0 and not p.args and "The same as a command" in p.stdout and "changed" not in after and "Ready for agents." not in after, p)  # only what is said once they are closed: advice on them has such words too
+sh("sudo apt-get remove -y -q -o DPkg::Lock::Timeout=600 jq"); p = screens("3a4\r"); check("the screens: what is chosen there is set up", p.returncode == 0 and "--with tools" in p.stdout and "changed  installed ripgrep, jq" in p.stdout and state()["tools"] == "on", p)
 check("nothing new listens on the network", listen() == before, sh("sudo ss -ltnup"))
 p = sh("""cd $(mktemp -d); Xvnc :71 -geometry 800x600 -SecurityTypes None -localhost -rfbport 5971 >x.log 2>&1 & sleep 2; export DISPLAY=:71; cd $(mktemp -d); openbox & sleep 2
 xdotool mousemove 30 40 && xdotool getmouselocation && import -window root s.png && identify s.png; xdotool search --name . | wc -l; kill %1 %2""", ok=False); check("an X11 screen starts, moves the mouse and takes a picture", "x:30 y:40" in p.stdout and "800x600" in p.stdout, p)

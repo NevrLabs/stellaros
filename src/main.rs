@@ -40,6 +40,16 @@ fn err<T>(m: impl Into<String>) -> Result<T> {
     Err(Error(m.into()))
 }
 
+/// As one word for the shell, whatever is in it: people copy the commands we show.
+fn quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:,=+@".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.into()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 /// Runs a program to its end. Its error output becomes our error.
 fn run(cmd: &mut Command) -> Result<String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
@@ -143,7 +153,7 @@ fn go() -> Result<bool> {
         ["disks"] => {
             for d in disks::list()? {
                 let (mark, more) = match d.wipe {
-                    disks::Wipe::Asks => ("ask", format!(". To wipe it: --wipe {}", d.id)),
+                    disks::Wipe::Asks => ("ask", format!(". To wipe it: --wipe {}", quote(&d.id))),
                     disks::Wipe::Never(why) if why == d.holds => ("no", String::new()),
                     disks::Wipe::Never(why) => ("no", format!(". {why}")),
                 };

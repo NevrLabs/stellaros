@@ -1,7 +1,7 @@
 //! The disks of this machine: what is on them, and whether one may be wiped for the agents.
 
 use crate::machine::{AGENTS, MOUNT_OPTIONS, mounted};
-use crate::{Error, Result, err, run};
+use crate::{Error, Result, err, quote, run};
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
@@ -24,7 +24,7 @@ pub enum Wipe {
 pub struct Disk {
     pub path: String,
     pub model: String,
-    /// The serial number, or else its worldwide name, or else the path.
+    /// The serial number, or else another name that goes with the disk. The path alone could be another disk by now.
     pub id: String,
     wwn: String,
     pub size: u64,
@@ -71,15 +71,19 @@ fn look(path: &str) -> Look {
     }
 }
 
+/// Whoever made the disk chose these names. They must not move the cursor.
+fn clean(s: &str) -> String {
+    s.replace(char::is_control, " ")
+}
 fn word(v: &Value, key: &str) -> String {
-    v[key].as_str().unwrap_or_default().trim().to_owned()
+    clean(v[key].as_str().unwrap_or_default().trim())
 }
 fn children(v: &Value) -> impl Iterator<Item = &Value> {
     v["children"].as_array().into_iter().flatten()
 }
 fn mounts(v: &Value) -> Vec<String> {
     let own = v["mountpoints"].as_array().into_iter().flatten();
-    own.filter_map(|m| m.as_str().map(str::to_owned))
+    own.filter_map(|m| m.as_str().map(clean))
         .chain(children(v).flat_map(mounts))
         .collect()
 }
@@ -135,14 +139,16 @@ fn disk(v: &Value, look: Look) -> Disk {
     } else {
         Wipe::Asks
     };
+    let size = v["size"].as_u64().unwrap_or(0);
+    let names = ["serial", "wwn", "ptuuid", "uuid"].map(|k| word(v, k));
     Disk {
-        id: [word(v, "serial"), wwn.clone(), path.clone()]
+        id: names
             .into_iter()
             .find(|x| !x.is_empty())
-            .unwrap_or_default(),
+            .unwrap_or_else(|| format!("{path}-{size}")),
         wwn,
         model: word(v, "model"),
-        size: v["size"].as_u64().unwrap_or(0),
+        size,
         used: used(v),
         path,
         holds,
@@ -156,7 +162,7 @@ pub fn list() -> Result<Vec<Disk>> {
         "-J",
         "-b",
         "-o",
-        "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,FSUSED,RO,PTTYPE,PARTTYPENAME",
+        "NAME,PATH,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,LABEL,MOUNTPOINTS,FSUSED,RO,PTTYPE,PARTTYPENAME,PTUUID,UUID",
     ]))?;
     let all: Value =
         serde_json::from_str(&out).map_err(|e| Error(format!("cannot read lsblk: {e}")))?;
@@ -195,7 +201,9 @@ pub fn allowed(path: &str, confirm: Option<&str>) -> Result<Disk> {
         Wipe::Never(why) => err(format!("{path} is never wiped: {why}")),
         Wipe::Asks if confirm != Some(d.id.as_str()) => err(format!(
             "everything on {path} ({}, {}) would be gone for good. If that is right: --wipe {}",
-            d.model, d.holds, d.id
+            d.model,
+            d.holds,
+            quote(&d.id)
         )),
         _ => Ok(d),
     }
@@ -301,7 +309,11 @@ mod tests {
         assert_eq!(disk(&bare, Look::Free).wipe, Wipe::Asks);
         assert_eq!(disk(&bare, Look::Free).id, "S1");
         assert_eq!(disk(&part(json!([null])), Look::Free).wipe, Wipe::Asks);
-        assert_eq!(disk(&part(json!([null])), Look::Free).id, "/dev/sda");
+        // Without a serial number: what is on it, or at least its size. Another disk can get the same path.
+        assert_eq!(disk(&part(json!([null])), Look::Free).id, "/dev/sda-9");
+        let old = json!({"path": "/dev/vdb", "ptuuid": "1a2b", "model": "a\n\u{1b}[2Jb"});
+        assert_eq!(disk(&old, Look::Free).id, "1a2b");
+        assert_eq!(disk(&old, Look::Free).model, "a  [2Jb");
         // Mounted, swap, deep below: whatever the kernel says.
         assert!(never(&part(json!(["/"])), Look::Free));
         assert!(never(&part(json!(["[SWAP]"])), Look::Free));

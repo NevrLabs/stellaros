@@ -275,6 +275,7 @@ pub fn swap_gb(planned: u64) -> Result<u64> {
 }
 
 fn make_swap() -> Result<()> {
+    fs::create_dir_all("/var/lib/stellaros")?;
     let gb = swap_gb(0)?;
     // Whoever can read it can read the memory of every program.
     fs::OpenOptions::new()
