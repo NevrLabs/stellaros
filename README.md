@@ -87,7 +87,7 @@ To take the browsers back. If you keep one, leave out its lines, and the last on
 sudo apt remove google-chrome-stable
 sudo rm -f /etc/apt/sources.list.d/google-chrome.*
 sudo apt remove firefox
-sudo extrepo disable mozilla
+sudo extrepo disable mozilla                                    # not if you added Mozilla's source yourself
 sudo rm -f /etc/apt/preferences.d/stellaros-firefox
 sudo rm -f /etc/apt/apt.conf.d/52stellaros-browsers
 ```

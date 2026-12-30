@@ -32,7 +32,8 @@ def check(what, good, p):
 
 
 def level(name): return {c["name"]: c["level"] for c in json.loads(sh(f"sudo {BIN} check --json", ok=False).stdout)["checks"]}.get(name)
-setup = lambda *a: sh(f"sudo {BIN} setup {' '.join(a)}", ok=False)
+# with a strict umask, as on a hardened machine: agents must be able to read what it writes all the same
+setup = lambda *a: sh(f"umask 077; sudo {BIN} setup {' '.join(a)}", ok=False)
 
 
 def screens(keys):
@@ -125,6 +126,8 @@ if old: p = setup("--with", "wayland"); check("Wayland says what it needs", p.re
 # what GitHub's machines have already, and something of the person's own in the way
 sh("sudo rm -f /usr/local/bin/{node,npm,npx,bun,bunx,go,gofmt,uv,uvx}; echo mine | sudo tee /usr/local/bin/bun; sudo apt-get remove -y -q -o DPkg::Lock::Timeout=600 google-chrome-stable firefox; true")
 p = setup("--with", "tools,languages"); check("a program of your own is not replaced", p.returncode and "/usr/local/bin/bun is there already" in p.stderr and sh("cat /usr/local/bin/bun").stdout == "mine\n", p); sh("sudo rm /usr/local/bin/bun")
+sh("mkdir -p /tmp/ff/DEBIAN && printf 'Package: firefox\\nVersion: 999\\nArchitecture: all\\nMaintainer: me <me@example.org>\\nDescription: mine\\n' >/tmp/ff/DEBIAN/control && dpkg-deb -b /tmp/ff /tmp/ff.deb && sudo dpkg -i /tmp/ff.deb")
+p = setup("--with", "tools,firefox"); check("another Firefox of your own is left alone", p.returncode and "another Firefox is there already" in p.stderr and "changed" not in p.stdout, p); sh("sudo dpkg -r firefox")
 ALL = "updates,tools,languages,rust,chrome,firefox,x11,swap,awake" + ("" if old else ",wayland")
 p = setup("--with", ALL); check("sets up all options", p.returncode == 0 and all(state()[i] == "on" for i in ALL.split(",")), p)
 p = setup("--with", ALL); check("again: changes nothing", p.returncode == 0 and not p.stdout.startswith("changed"), p)
@@ -141,6 +144,7 @@ for b, shot in ("google-chrome-stable", "--screenshot=a.png"), ("firefox", "--sc
 p = sh("sudo timeout -k 5 60 unattended-upgrade --dry-run -v", ok=False); check("security updates include the browsers", "site=dl.google.com" in p.stdout + p.stderr and "site=packages.mozilla.org" in p.stdout + p.stderr, p)
 sh("sudo rm /etc/apt/apt.conf.d/52stellaros-browsers"); off = state()["chrome"]; p = setup("--with", "chrome"); check("a browser that was there already gets updates too", off == "-" and p.returncode == 0 and "changed  security updates include" in p.stdout and "changed  installed" not in p.stdout and state()["chrome"] == "on", p)
 sh("sudo ln -sfn /bin/true /usr/local/bin/bun"); off = state()["languages"]; sh("sudo ln -sfn /usr/local/lib/stellaros/run /usr/local/bin/bun"); check("a replaced program is noticed", off == "no" and state()["languages"] == "on", p)
+sh("sudo rm /usr/local/lib/stellaros/run"); off = state()["languages"]; p = setup("--with", "languages"); check("a lost script behind the links is noticed and put back", off == "-" and p.returncode == 0 and service("node --version").returncode == 0, p)
 p = sh(f"{BIN} options --user other"); check("what another user has is not guessed", p.stdout.count("only root can see what other has") == 2, p)
 sh("sudo apt-get remove -y -q -o DPkg::Lock::Timeout=600 jq"); lock = subprocess.Popen(["sudo", "python3", "-c", "import fcntl, time; f = open('/var/lib/apt/lists/lock', 'w'); fcntl.lockf(f, fcntl.LOCK_EX); print(flush=True); time.sleep(8)"], stdout=subprocess.PIPE)
 lock.stdout.readline(); p = setup("--with", "tools"); check("waits for whoever is installing, and says so", p.returncode == 0 and "waiting for python3" in p.stderr and "changed  installed ripgrep, jq" in p.stdout, p); lock.wait()

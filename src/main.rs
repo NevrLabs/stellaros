@@ -70,6 +70,8 @@ fn run(cmd: &mut Command) -> Result<String> {
 }
 
 fn main() -> ExitCode {
+    // sudo keeps a stricter one, and then neither agents nor apt could read what we and apt write.
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     match go() {
         Ok(good) => ExitCode::from(u8::from(!good)),
         Err(e) => {

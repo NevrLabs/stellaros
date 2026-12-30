@@ -323,7 +323,11 @@ fn write(file: (&str, &str)) -> Result<()> {
     Ok(fs::write(file.0, file.1)?)
 }
 /// Debian's own list of package sources of other makers, with their keys.
-fn add_source(name: &str) -> Result<()> {
+fn add_source(name: &str, site: &str) -> Result<()> {
+    // Twice the same source with another key file, and apt refuses to do anything at all.
+    if run(Command::new("apt-get").arg("indextargets"))?.contains(site) {
+        return Ok(());
+    }
     machine::install(&["extrepo", "ca-certificates"])?;
     run(Command::new("extrepo").args(["enable", name]))?;
     changed(format!("the package source of {name} is on"));
@@ -346,9 +350,9 @@ impl Mise {
     /// An error if that cannot be told, or can never be.
     fn there(&self, user: &str) -> Result<bool> {
         let mut shell = as_user(user, "sh")?;
-        let script = "test -f .config/mise/conf.d/$0 && gone=$(mise ls --current --missing) && test -z \"$gone\"";
+        let script = "test -x $1 && test -f .config/mise/conf.d/$0 && gone=$(mise ls --current --missing) && test -z \"$gone\"";
         Ok(self.links().all(|l| Self::is_ours(&l))
-            && run(shell.args(["-c", script, self.file])).is_ok())
+            && run(shell.args(["-c", script, self.file, RUNNER.0])).is_ok())
     }
     fn add(&self, user: &str) -> Result<()> {
         let script = "mkdir -p .config/mise/conf.d && cd .config/mise/conf.d && { test -f $0 || printf %s \"$1\" >$0; }";
@@ -390,8 +394,7 @@ impl Part {
                 "swap" => machine::memory_gb("SwapTotal:") > 0.0,
                 "awake" => sleeps_never(),
                 "updates" => updates_itself(),
-                // Ubuntu's own package is there on a desktop, but it is the snap.
-                "firefox" => !snap_firefox() && Path::new(BROWSER_UPDATES.0).exists(),
+                "firefox" => firefox_is("@mozilla.com") && Path::new(BROWSER_UPDATES.0).exists(),
                 "chrome" => Path::new(BROWSER_UPDATES.0).exists(),
                 _ => mise,
             };
@@ -405,6 +408,16 @@ impl Part {
             ("swap", ..) if swap_on_btrfs() => {
                 State::No("its file would be on btrfs. Use a partition for swap".into())
             }
+            // On an Ubuntu desktop the snap is there, and makes way. Any other is the person's own.
+            ("firefox", ..)
+                if installed(self.packages)
+                    && !firefox_is("snap")
+                    && !firefox_is("@mozilla.com") =>
+            {
+                State::No(
+                    "another Firefox is there already, not from Mozilla. Remove it first".into(),
+                )
+            }
             _ => match self.mise().and_then(Mise::in_the_way) {
                 Some(l) => State::No(format!("{l} is there already, and not from stellaros")),
                 None => State::Off,
@@ -415,9 +428,9 @@ impl Part {
     /// What has to be there before its packages can be installed, and what to install then.
     fn prepare(&self) -> Result<Vec<&'static str>> {
         match self.id {
-            "languages" | "rust" if !installed(&["mise"]) => add_source("mise")?,
+            "languages" | "rust" if !installed(&["mise"]) => add_source("mise", "mise.jdx.dev")?,
             "firefox" => {
-                add_source("mozilla")?;
+                add_source("mozilla", "packages.mozilla.org")?;
                 write(FIREFOX)?;
             }
             "chrome" => {
@@ -437,7 +450,7 @@ impl Part {
         if self.state(user) == State::On {
             return Ok(());
         }
-        if !installed(self.packages) || (self.id == "firefox" && snap_firefox()) {
+        if !installed(self.packages) || (self.id == "firefox" && firefox_is("snap")) {
             machine::install(&self.prepare()?)?;
             let _ = fs::remove_file(DEB);
             changed(format!("installed {}", self.packages.join(", ")));
@@ -497,9 +510,10 @@ pub fn units(ask: &str, state: &str, names: &[&str]) -> bool {
         })
 }
 
-fn snap_firefox() -> bool {
-    run(Command::new("dpkg-query").args(["-W", "-f", "${Version}", "firefox"]))
-        .is_ok_and(|v| v.contains("snap"))
+/// Is this in the version or the maker of the Firefox package?
+fn firefox_is(word: &str) -> bool {
+    let ask = ["-W", "-f", "${Version} ${Maintainer}", "firefox"];
+    run(Command::new("dpkg-query").args(ask)).is_ok_and(|v| v.contains(word))
 }
 
 pub fn sleeps_never() -> bool {
