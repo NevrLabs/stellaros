@@ -83,14 +83,19 @@ struct App {
     rows: [usize; 4],
     /// The serial number as far as it is typed, while the question is open.
     typed: Option<String>,
+    /// The window as it was last drawn had no room for the screens, so nobody saw what a key would do.
+    small: bool,
+    /// `setup` puts this version in place of an installed one.
+    renews: bool,
 }
 
 pub fn start(user: String) -> Result<End> {
     let mut app = App::look(user)?;
     let mut screen = ratatui::init();
     let end = loop {
-        if let Err(e) = screen.draw(|f| app.draw(f)) {
-            break Err(e.into());
+        match screen.draw(|f| app.draw(f)) {
+            Ok(drawn) => app.small = too_small(drawn.area),
+            Err(e) => break Err(e.into()),
         }
         match event::read() {
             Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {
@@ -138,6 +143,8 @@ impl App {
             tab: 0,
             rows: [first.unwrap_or(0), 0, 0, 0],
             typed: None,
+            small: false,
+            renews: machine::renews_itself()?,
         })
     }
 
@@ -180,6 +187,9 @@ impl App {
     }
 
     fn key(&mut self, key: KeyCode) -> Option<End> {
+        if self.small {
+            return (key == KeyCode::Char('q')).then_some(End::Quit);
+        }
         if let Some(typed) = &mut self.typed {
             match key {
                 KeyCode::Esc => self.typed = None,
@@ -266,12 +276,18 @@ impl App {
                 let all = format!("{} for the agents", size(d.size));
                 v.push(('+', all, machine::AGENTS.into(), "remove fstab line"));
             }
-            Place::Part => v.push((
-                '+',
-                format!("Reserve {} GB for agents", self.size),
-                "/var/lib/stellaros".into(),
-                "delete that file",
-            )),
+            Place::Part => {
+                let what = format!("Reserve {} GB for agents", self.size);
+                v.push(('+', what, "/var/lib/stellaros".into(), "delete it last"));
+                let what = "Attach it at every start".into();
+                v.push(('+', what, "systemd".into(), "disable service"));
+                let what = "Install stellaros itself".into();
+                v.push(('+', what, "/usr/local/bin".into(), "delete that file"));
+            }
+            Place::There if self.renews => {
+                let what = "Renew stellaros itself".into();
+                v.push(('~', what, "/usr/local/bin".into(), "run the old one"));
+            }
             Place::There | Place::Unknown => {}
         }
         if bad("tools") {
@@ -292,7 +308,7 @@ impl App {
 
     fn draw(&self, f: &mut Frame) {
         f.render_widget(Block::new().style(Style::new().bg(BG).fg(TEXT)), f.area());
-        if f.area().width < 80 || f.area().height < 24 {
+        if too_small(f.area()) {
             let small = "This window is too small. It needs 80 columns and 24 lines. q quits.";
             f.render_widget(Paragraph::new(small).wrap(Wrap { trim: true }), f.area());
             return;
@@ -662,6 +678,9 @@ impl App {
     }
 }
 
+fn too_small(window: Rect) -> bool {
+    window.width < 80 || window.height < 24
+}
 fn panel(title: &str) -> Block<'static> {
     Block::bordered()
         .border_style(Style::new().fg(LINE))
@@ -720,6 +739,8 @@ mod tests {
             tab: 0,
             rows: [0; 4],
             typed: None,
+            small: false,
+            renews: false,
         }
     }
     fn press(a: &mut App, keys: &[KeyCode]) -> Option<End> {
@@ -776,7 +797,31 @@ mod tests {
         a.user = "root".into();
         assert_eq!(press(&mut a, &[Enter]), None);
         a.user = "me".into();
+        // Too small to show what would happen: only q does something.
+        a.small = true;
+        assert_eq!(press(&mut a, &[Enter]), None);
+        assert_eq!(press(&mut a, &[Char('1')]), None);
+        assert_eq!((press(&mut a, &[Char('q')]), a.tab), (Some(End::Quit), 3));
+        a.small = false;
         assert!(matches!(press(&mut a, &[Enter]), Some(End::Apply(_))));
+    }
+
+    #[test]
+    fn review_shows_every_change_also_in_a_small_window() {
+        let mut a = app();
+        a.checks
+            .push(machine::bad("kernel settings", Level::Warn, "low", "setup"));
+        a.parts.iter_mut().for_each(|p| p.2 = true);
+        (a.place, a.tab) = (Place::Part, 3);
+        let s = seen(&a, 80, 24);
+        for (_, what, ..) in a.changes() {
+            assert!(s.contains(&what), "{what} is not in\n{s}");
+        }
+        assert!(s.contains("Attach it at every start"));
+        a.place = Place::There;
+        assert!(!seen(&a, 80, 24).contains("Renew"));
+        a.renews = true;
+        assert!(seen(&a, 80, 24).contains("Renew stellaros itself"));
     }
 
     #[test]

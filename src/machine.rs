@@ -109,6 +109,12 @@ pub fn fs_of(folder: &str) -> String {
 fn fs_type() -> String {
     fs_of(AGENTS)
 }
+/// The service that attaches the image runs an installed copy of this program: is it another one than this?
+pub fn renews_itself() -> Result<bool> {
+    // The one that is running, not what has its name by now.
+    Ok(Path::new(IMAGE).exists()
+        && fs::read("/proc/self/exe")? != fs::read(INSTALLED).unwrap_or_default())
+}
 /// Then there is nothing to choose. Without the folder, what it would be made on counts.
 pub fn agents_have_disk() -> bool {
     Path::new(IMAGE).exists()
@@ -515,11 +521,9 @@ pub fn setup(
             changed(format!("reserved {size} GB in {IMAGE}"));
         }
         // The service below runs this program as root, so it must be a copy that only root can change.
-        // And the one that is running, not what has its name by now.
-        let me = "/proc/self/exe";
-        if fs::read(me)? != fs::read(INSTALLED).unwrap_or_default() {
+        if renews_itself()? {
             let tmp = format!("{INSTALLED}.new");
-            fs::copy(me, &tmp)?;
+            fs::copy("/proc/self/exe", &tmp)?;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
             fs::rename(&tmp, INSTALLED)?;
             changed(format!("installed {INSTALLED}"));

@@ -22,17 +22,16 @@ setup = lambda *a: sh(f"sudo {BIN} setup {' '.join(a)}", ok=False)
 
 
 def screens(keys):
-    """Runs the screens in a terminal of 100 by 30 and presses these keys, one by one."""
+    """Runs the screens in a terminal of 100 by 30 and presses these keys, one by one. After five minutes they are stopped."""
     me, other = pty.openpty(); fcntl.ioctl(other, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0)); out = b""
-    p = subprocess.Popen(["bash", "-c", f"sudo {BIN}"], stdin=other, stdout=other, stderr=other, start_new_session=True); os.close(other)
+    p = subprocess.Popen(["bash", "-c", f"sudo timeout --foreground -s KILL 300 {BIN}"], stdin=other, stdout=other, stderr=other, start_new_session=True); os.close(other)
     while True:
-        ready = select.select([me], [], [], 1 if keys else 300)[0]
+        ready = select.select([me], [], [], 1)[0]
         try: more = os.read(me, 65536) if ready else b""
         except OSError: break  # it ended
         out += more
         if ready and not more: break
-        if not ready and not keys: p.kill(); break
-        if not ready and b"StellarOS" in out: os.write(me, keys[0].encode()); keys = keys[1:]
+        if not ready and keys and b"StellarOS" in out: os.write(me, keys[0].encode()); keys = keys[1:]
     return subprocess.CompletedProcess(keys, p.wait(), out.decode(errors="replace").replace("\r\n", "\n"), "")
 
 
@@ -61,8 +60,13 @@ p = sh(f"cat {AGENTS}/a/f && sudo btrfs scrub start -B {AGENTS}", ok=False); che
 sh(f"sudo cp --reflink=auto {IMAGE} {IMAGE}.copy"); shared = "shared" in sh(f"sudo filefrag -v {IMAGE}").stdout; p = sh(f"sudo {BIN} check", ok=False); check(f"a copy that shares its space is noticed (this disk can: {shared})", shared == ("shares its space" in p.stdout), p); sh(f"sudo rm {IMAGE}.copy")
 sh("sudo systemctl is-enabled stellaros-storage")
 
+# undone, with the very commands from the README
+readme = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../README.md")).read(); undo = readme.split("To take that file back")[1].split("```bash\n")[1].split("```")[0]
+def undone(): p = sh("set -e\n" + undo, ok=False); check("the README says how to undo it", p.returncode == 0 and not os.path.exists(IMAGE) and "agents.btrfs" not in sh("sudo losetup --list; mount").stdout, p)
+undone(); p = screens("2 4\r"); check("the screens: a part of this system's disk", p.returncode == 0 and "changed  reserved" in p.stdout and level("image") == "ok", p); undone()
+
 # a btrfs disk of your own instead
-sh(f"sudo systemctl disable --now stellaros-storage; sudo umount {AGENTS}; sudo losetup -j {IMAGE} | cut -d: -f1 | xargs -r sudo losetup -d; sudo rm {IMAGE}; truncate -s 1G /var/tmp/own && mkfs.btrfs -q /var/tmp/own && sudo mount -o loop /var/tmp/own {AGENTS}")
+sh(f"truncate -s 1G /var/tmp/own && mkfs.btrfs -q /var/tmp/own && sudo mount -o loop /var/tmp/own {AGENTS}")
 p = setup("--size", "2"); check("your own disk: --size is refused, not ignored", p.returncode and "cannot limit" in p.stderr, p)
 p = setup(); check("your own disk is used as it is", p.returncode == 0 and not os.path.exists(IMAGE) and os.stat(AGENTS).st_uid == os.getuid(), p)
 
@@ -109,7 +113,7 @@ ours = lambda: any(l.endswith("/stellaros/swap") or l == "/var/elsewhere/swap" f
 sh("sudo swapoff -a; set -- $(df -B1 --output=avail,size /var/lib/stellaros/ | tail -1); sudo fallocate -l $(($1 - $2 / 5)) /var/lib/stellaros/filler"); p = setup("--with", "swap"); check("a full disk: an older swap file of ours is used again", p.returncode == 0 and ours(), p); sh("sudo rm /var/lib/stellaros/filler")
 sh("sudo systemctl stop apt-daily.timer"); off = state()["updates"]; p = setup("--with", "updates"); check("a stopped timer for updates is noticed and started", off == "-" and p.returncode == 0 and state()["updates"] == "on", p)
 sh("echo 'APT::Periodic::Enable \"0\";' | sudo tee /etc/apt/apt.conf.d/99off"); off = state()["updates"]; p = setup("--with", "updates"); check("updates that something else switches off are not called on", off == "-" and p.returncode and "changed" in p.stdout and "switches it off" in p.stderr, p); sh("sudo rm /etc/apt/apt.conf.d/99off")
-p = screens("3 4q"); check("the screens: looking around changes nothing", p.returncode == 0 and "changed" not in p.stdout and "Ready for agents." not in p.stdout, p)
+p = screens("3 4q"); after = p.stdout.split("\x1b[?1049l")[-1]; check("the screens: looking around changes nothing", p.returncode == 0 and "changed" not in after and "Ready for agents." not in after, p)  # only what is said once they are closed: advice on them has such words too
 sh("sudo apt-get remove -y -q jq"); p = screens("3a4\r"); check("the screens: what is chosen there is set up", p.returncode == 0 and "--with tools" in p.stdout and "changed  installed ripgrep, jq" in p.stdout and state()["tools"] == "on", p)
 check("nothing new listens on the network", listen() == before, sh("sudo ss -ltnup"))
 p = sh("""cd $(mktemp -d); Xvnc :71 -geometry 800x600 -SecurityTypes None -localhost -rfbport 5971 >x.log 2>&1 & sleep 2; export DISPLAY=:71; cd $(mktemp -d); openbox & sleep 2

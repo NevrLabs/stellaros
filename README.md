@@ -44,6 +44,15 @@ interrupted upgrade continues when you run it again. **There is no way back, so 
 
 There is no service that keeps running. The file with the agents' disk is attached once at every start.
 
+To take that file back, **with everything the agents have in it**:
+
+```bash
+sudo systemctl disable --now stellaros-storage
+sudo umount /srv/agents
+sudo losetup -d $(sudo losetup -nO NAME -j /var/lib/stellaros/agents.btrfs)
+sudo rm /var/lib/stellaros/agents.btrfs /etc/systemd/system/stellaros-storage.service /usr/local/bin/stellaros
+```
+
 ## Good to know
 
 - **Do not copy `agents.btrfs`** next to itself: `cp` shares the space, and it is no longer reserved.
