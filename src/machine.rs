@@ -125,11 +125,41 @@ pub fn agents_have_disk() -> bool {
             fs => fs == "btrfs",
         }
 }
+/// The program that is installing packages now. apt waits for it without a word, and `apt-get update` not at all.
+fn apt_in_use() -> Option<String> {
+    let locks = text("/proc/locks");
+    let files = ["/var/lib/dpkg/lock-frontend", "/var/lib/apt/lists/lock"];
+    files.iter().find_map(|file| {
+        let inode = format!(":{}", fs::metadata(file).ok()?.ino());
+        locks.lines().find_map(|l| {
+            let l: Vec<_> = l.split_whitespace().collect();
+            let [_, "POSIX", _, "WRITE", pid, id, ..] = l[..] else {
+                return None;
+            };
+            // Another disk can have the same inode number.
+            let has = |p: PathBuf| fs::read_link(p).is_ok_and(|p| p == Path::new(file));
+            let mut open = fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten();
+            (id.ends_with(&inode) && open.any(|d| has(d.path())))
+                .then(|| text(format!("/proc/{pid}/comm")))
+        })
+    })
+}
 pub fn install(packages: &[&str]) -> Result<()> {
+    for second in 0..600 {
+        let Some(who) = apt_in_use() else { break };
+        if second == 0 {
+            eprintln!(
+                "waiting for {who}, which is installing packages now. This can take minutes ..."
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
     eprintln!("installing {} ...", packages.join(", "));
     run(Command::new("apt-get").args(["update", "-q"]))?;
     run(Command::new("apt-get")
         .args(["install", "-y", "-q", "--no-install-recommends"])
+        // Only where the person or we prefer a package source with a lower number, as for Firefox.
+        .arg("--allow-downgrades")
         .args(["-o", "DPkg::Lock::Timeout=600"])
         .args(packages)
         .env("DEBIAN_FRONTEND", "noninteractive"))
@@ -501,7 +531,7 @@ pub fn setup(
     }
     if parts
         .iter()
-        .any(|p| p.id == "swap" && p.state() != parts::State::On)
+        .any(|p| p.id == "swap" && p.state(user) != parts::State::On)
     {
         let planned = size_gb.filter(|_| !Path::new(IMAGE).exists());
         parts::swap_gb(planned.unwrap_or(0))?;
@@ -582,7 +612,7 @@ pub fn setup(
         ));
     }
     for p in parts {
-        p.add()?;
+        p.add(user)?;
     }
     Ok(())
 }

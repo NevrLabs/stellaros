@@ -1,7 +1,7 @@
 //! What a person can choose on top of the basics. Each part knows whether it is there, and checks itself after it is added.
 
 use crate::machine::{self, GB, changed, fs_of, room};
-use crate::{Result, disks, err, run, upgrade};
+use crate::{Error, Result, disks, err, run, upgrade};
 use serde::Serialize;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -11,6 +11,78 @@ use std::process::Command;
 const SWAP: &str = "/var/lib/stellaros/swap";
 const UPDATES: &str = "/etc/apt/apt.conf.d/20auto-upgrades";
 const TIMERS: [&str; 2] = ["apt-daily.timer", "apt-daily-upgrade.timer"];
+/// Debian and Ubuntu only update their own packages by themselves, and an old browser is a danger.
+const BROWSER_UPDATES: (&str, &str) = (
+    "/etc/apt/apt.conf.d/52stellaros-browsers",
+    "Unattended-Upgrade::Origins-Pattern { \"site=dl.google.com\"; \"site=packages.mozilla.org\"; };\n",
+);
+const DEB: &str = "/var/lib/stellaros/chrome.deb";
+const CHROME: &str = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
+/// Ubuntu's own package of that name only fetches the snap, and has a higher number.
+const FIREFOX: (&str, &str) = (
+    "/etc/apt/preferences.d/stellaros-firefox",
+    "Package: firefox\nPin: origin packages.mozilla.org\nPin-Priority: 1001\n",
+);
+const KACHE: (&str, &str) = (
+    "/etc/kache/config.toml",
+    "# On the agents' disk, because only there it shares its files with the repos.\n[cache]\nlocal_store = \"/srv/agents/.kache\"\n",
+);
+
+/// Programs that mise keeps in the home of the user the agents run as.
+struct Mise {
+    /// In ~/.config/mise/conf.d. Never overwritten: the person may want another version.
+    file: &'static str,
+    config: &'static str,
+    /// Linked in /usr/local/bin, so that they are found without a login too, as by a service. The link finds the
+    /// version for the folder it is started in. Who has none gets the system's own, if there is one.
+    programs: &'static [&'static str],
+}
+const LANGUAGES: Mise = Mise {
+    file: "stellaros-languages.toml",
+    config: r#"[tools]
+node = "lts"
+bun = "latest"
+go = "latest"
+uv = "latest"
+
+[settings]
+# A project's own .nvmrc, go.mod or rust-toolchain.toml counts. The same line is in the file for Rust: the last one wins.
+idiomatic_version_file_enable_tools = ["node", "bun", "go", "rust"]
+"#,
+    programs: &[
+        "node", "npm", "npx", "bun", "bunx", "go", "gofmt", "uv", "uvx",
+    ],
+};
+/// What `npm install -g` and `cargo install` add, for whoever logs in. Last, so that it hides nothing.
+const LOGIN: (&str, &str) = (
+    "/etc/profile.d/stellaros-mise.sh",
+    "PATH=\"$PATH:$HOME/.local/share/mise/shims:$HOME/.cargo/bin\"\n",
+);
+const RUST: Mise = Mise {
+    file: "stellaros-rust.toml",
+    config: r#"[tools]
+rust = "stable"
+"github:kunobi-ninja/kache" = "latest"
+
+[settings]
+# A project's own .nvmrc, go.mod or rust-toolchain.toml counts. The same line is in the file for languages: the last one wins.
+idiomatic_version_file_enable_tools = ["node", "bun", "go", "rust"]
+
+[env]
+RUSTC_WRAPPER = "kache"
+"#,
+    programs: &[
+        "cargo",
+        "rustc",
+        "rustup",
+        "rustfmt",
+        "cargo-fmt",
+        "cargo-clippy",
+        "clippy-driver",
+        "rustdoc",
+        "kache",
+    ],
+};
 const SLEEP: [&str; 5] = [
     "sleep.target",
     "suspend.target",
@@ -41,7 +113,7 @@ pub struct Part {
     packages: &'static [&'static str],
 }
 
-pub const PARTS: [Part; 6] = [
+pub const PARTS: [Part; 10] = [
     Part {
         id: "x11",
         name: "X11 screens",
@@ -89,6 +161,51 @@ pub const PARTS: [Part; 6] = [
         packages: &["ripgrep", "jq", "fd-find"],
     },
     Part {
+        id: "languages",
+        name: "Node, Bun, Go, uv",
+        about: "current versions, and uv gets Python. A project that asks for another version gets it",
+        short: "uv gets Python",
+        group: "Dependencies",
+        place: "~/.config/mise",
+        undo: "see the README",
+        advised: true,
+        // Node does not start without libatomic1, and Debian 12 does not have it.
+        packages: &["mise", "libatomic1"],
+    },
+    Part {
+        id: "rust",
+        name: "Rust with kache",
+        about: "stable Rust, a C compiler, and one build cache for all projects",
+        short: "one build cache",
+        group: "Dependencies",
+        place: "~/.config/mise",
+        undo: "see the README",
+        advised: true,
+        packages: &["mise", "build-essential", "pkg-config"],
+    },
+    Part {
+        id: "chrome",
+        name: "Chrome",
+        about: "from Google. Also brings what Playwright's own Chromium needs to run",
+        short: "for Playwright too",
+        group: "Browsers",
+        place: "packages",
+        undo: "remove package",
+        advised: true,
+        packages: &["google-chrome-stable"],
+    },
+    Part {
+        id: "firefox",
+        name: "Firefox",
+        about: "from Mozilla, not as a snap",
+        short: "not as a snap",
+        group: "Browsers",
+        place: "packages",
+        undo: "remove package",
+        advised: false,
+        packages: &["firefox"],
+    },
+    Part {
         id: "swap",
         name: "Swap",
         about: "up to 8 GB, so one greedy build kills nothing",
@@ -132,19 +249,20 @@ pub enum State {
     No(String),
 }
 
-/// The parts with these names, or an error before anything is changed.
-pub fn find(ids: &str) -> Result<Vec<&'static Part>> {
+/// The parts with these names, or an error before anything is changed. In our order: security updates come last,
+/// because once they are on they start at once, and everything else has to wait for them.
+pub fn find(ids: &str, user: &str) -> Result<Vec<&'static Part>> {
     let mut found = vec![];
     for id in ids.split(',').filter(|i| !i.is_empty()) {
         let Some(p) = PARTS.iter().find(|p| p.id == id) else {
             return err(format!("there is no option {id}. See: stellaros options"));
         };
-        if let State::No(why) = p.state() {
+        if let State::No(why) = p.state(user) {
             return err(format!("{id} is not possible here: {why}"));
         }
-        found.push(p);
+        found.push(p.id);
     }
-    Ok(found)
+    Ok(PARTS.iter().filter(|p| found.contains(&p.id)).collect())
 }
 
 fn installed(packages: &[&str]) -> bool {
@@ -156,14 +274,92 @@ fn installed(packages: &[&str]) -> bool {
         .is_ok_and(|o| o.lines().all(|l| l == "installed"))
 }
 
+/// Runs this as that user, so that nothing in their home can lead root somewhere else.
+fn as_user(user: &str, program: &str) -> Result<Command> {
+    let line = run(Command::new("getent").args(["passwd", user]))?;
+    let Some(home) = line.split(':').nth(5) else {
+        return Err(Error(format!("{user} has no home folder")));
+    };
+    let mut c = if machine::is_root() {
+        let mut c = Command::new("/usr/sbin/runuser");
+        c.args(["-u", user, "--", program]);
+        c
+    } else {
+        Command::new(program)
+    };
+    c.env_clear()
+        .envs([("HOME", home), ("USER", user)])
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .current_dir(home);
+    Ok(c)
+}
+fn write(file: (&str, &str)) -> Result<()> {
+    if let Some(folder) = Path::new(file.0).parent() {
+        fs::create_dir_all(folder)?;
+    }
+    Ok(fs::write(file.0, file.1)?)
+}
+/// Debian's own list of package sources of other makers, with their keys.
+fn add_source(name: &str) -> Result<()> {
+    machine::install(&["extrepo", "ca-certificates"])?;
+    run(Command::new("extrepo").args(["enable", name]))?;
+    changed(format!("the package source of {name} is on"));
+    Ok(())
+}
+
+impl Mise {
+    fn links(&self) -> impl Iterator<Item = String> {
+        let link = |p| format!("/usr/local/bin/{p}");
+        self.programs.iter().map(link)
+    }
+    /// A program with that name that is not ours.
+    fn in_the_way(&self) -> Option<String> {
+        self.links().find(|l| {
+            fs::symlink_metadata(l).is_ok()
+                && !fs::read_link(l).is_ok_and(|to| to == Path::new("/usr/bin/mise"))
+        })
+    }
+    fn there(&self, user: &str) -> Result<bool> {
+        let script = "test -f .config/mise/conf.d/$0 && gone=$(mise ls --current --missing) && test -z \"$gone\"";
+        Ok(self.links().all(|l| Path::new(&l).exists())
+            && run(as_user(user, "sh")?.args(["-c", script, self.file])).is_ok())
+    }
+    fn add(&self, user: &str) -> Result<()> {
+        let script = "mkdir -p .config/mise/conf.d && cd .config/mise/conf.d && { test -f $0 || printf %s \"$1\" >$0; }";
+        run(as_user(user, "sh")?.args(["-c", script, self.file, self.config]))?;
+        eprintln!("installing what ~/.config/mise asks for. This can take minutes ...");
+        run(as_user(user, "mise")?.args(["install", "--yes"]))?;
+        for l in self.links().filter(|l| !Path::new(l).exists()) {
+            std::os::unix::fs::symlink("/usr/bin/mise", l)?;
+        }
+        write(LOGIN)?;
+        changed(format!(
+            "{} for {user}, set in ~/.config/mise/conf.d/{}",
+            self.programs.join(", "),
+            self.file
+        ));
+        Ok(())
+    }
+}
+
 impl Part {
-    pub fn state(&self) -> State {
+    fn mise(&self) -> Option<&'static Mise> {
+        match self.id {
+            "languages" => Some(&LANGUAGES),
+            "rust" => Some(&RUST),
+            _ => None,
+        }
+    }
+    /// `user` is who the agents run as.
+    pub fn state(&self, user: &str) -> State {
         let there = installed(self.packages)
             && match self.id {
                 "swap" => machine::memory_gb("SwapTotal:") > 0.0,
                 "awake" => sleeps_never(),
                 "updates" => updates_itself(),
-                _ => true,
+                // Ubuntu's own package is there on a desktop, but it is the snap.
+                "firefox" => !snap_firefox(),
+                _ => self.mise().is_none_or(|m| m.there(user).unwrap_or(false)),
             };
         if there {
             return State::On;
@@ -175,18 +371,50 @@ impl Part {
             ("swap", ..) if swap_on_btrfs() => {
                 State::No("its file would be on btrfs. Use a partition for swap".into())
             }
-            _ => State::Off,
+            _ => match self.mise().and_then(Mise::in_the_way) {
+                Some(l) => State::No(format!("{l} is there already, and not from stellaros")),
+                None => State::Off,
+            },
         }
     }
 
+    /// What has to be there before its packages can be installed, and what to install then.
+    fn prepare(&self) -> Result<Vec<&'static str>> {
+        match self.id {
+            "languages" | "rust" if !installed(&["mise"]) => add_source("mise")?,
+            "firefox" => {
+                add_source("mozilla")?;
+                write(FIREFOX)?;
+                write(BROWSER_UPDATES)?;
+            }
+            "chrome" => {
+                // Google's package brings its own source, so apt keeps it up to date.
+                machine::install(&["curl", "ca-certificates"])?;
+                fs::create_dir_all("/var/lib/stellaros")?;
+                run(Command::new("curl").args(["-fsSL", "--proto", "=https", "-o", DEB, CHROME]))?;
+                write(BROWSER_UPDATES)?;
+                return Ok(vec![DEB]);
+            }
+            _ => {}
+        }
+        Ok(self.packages.to_vec())
+    }
+
     /// Says what it changed, as it goes.
-    pub fn add(&self) -> Result<()> {
-        if self.state() == State::On {
+    pub fn add(&self, user: &str) -> Result<()> {
+        if self.state(user) == State::On {
             return Ok(());
         }
-        if !installed(self.packages) {
-            machine::install(self.packages)?;
+        if !installed(self.packages) || self.id == "firefox" {
+            machine::install(&self.prepare()?)?;
+            let _ = fs::remove_file(DEB);
             changed(format!("installed {}", self.packages.join(", ")));
+        }
+        if self.id == "rust" && !Path::new(KACHE.0).exists() {
+            write(KACHE)?;
+        }
+        if let Some(m) = self.mise() {
+            m.add(user)?;
         }
         match self.id {
             "swap" => make_swap()?,
@@ -210,7 +438,7 @@ impl Part {
             }
             _ => {}
         }
-        if self.state() != State::On {
+        if self.state(user) != State::On {
             return err(format!(
                 "{} was set up, but does not work: something else on this machine switches it off",
                 self.id
@@ -230,6 +458,11 @@ pub fn units(ask: &str, state: &str, names: &[&str]) -> bool {
             let out = String::from_utf8_lossy(&o.stdout);
             out.lines().count() == names.len() && out.lines().all(|l| l == state)
         })
+}
+
+fn snap_firefox() -> bool {
+    run(Command::new("dpkg-query").args(["-W", "-f", "${Version}", "firefox"]))
+        .is_ok_and(|v| v.contains("snap"))
 }
 
 pub fn sleeps_never() -> bool {
@@ -293,8 +526,8 @@ fn make_swap() -> Result<()> {
 }
 
 /// For `stellaros options`.
-pub fn list() -> Vec<(&'static Part, State)> {
-    PARTS.iter().map(|p| (p, p.state())).collect()
+pub fn list(user: &str) -> Vec<(&'static Part, State)> {
+    PARTS.iter().map(|p| (p, p.state(user))).collect()
 }
 
 #[cfg(test)]
@@ -303,7 +536,12 @@ mod tests {
 
     #[test]
     fn unknown_options_are_refused() {
-        assert!(find("tools,nonsense").is_err_and(|e| e.0.contains("nonsense")));
-        assert!(find("").is_ok_and(|v| v.is_empty()));
+        assert!(find("tools,nonsense", "me").is_err_and(|e| e.0.contains("nonsense")));
+        assert!(find("", "me").is_ok_and(|v| v.is_empty()));
+    }
+
+    #[test]
+    fn security_updates_come_last() {
+        assert_eq!(PARTS.last().map(|p| p.id), Some("updates"));
     }
 }

@@ -16,11 +16,11 @@ const HELP: &str = "stellaros: makes a Linux machine fit for coding agents, then
   sudo stellaros disks              which disks there are, and which could be wiped for agents
   sudo stellaros setup --disk DEV --wipe SERIAL
                                     wipe that whole disk and give it to agents. `disks` shows the serial number
-  stellaros options                 what else can be set up: screens for agents, swap, ...
+  stellaros options                 what else can be set up: languages, browsers, screens for agents, ...
   sudo stellaros setup --with A,B   set those up too
   sudo stellaros upgrade [--yes]    to the next Ubuntu or Debian release. Without --yes it only says what would happen
 
-The screens, check and setup take --user NAME: who the agents run as. Default: you.";
+The screens, check, setup and options take --user NAME: who the agents run as. Default: you.";
 
 #[derive(Debug)]
 struct Error(String);
@@ -123,7 +123,12 @@ fn go() -> Result<bool> {
                         .disk
                         .as_ref()
                         .map(|(d, id)| (d.as_str(), Some(id.as_str())));
-                    machine::setup(&plan.user, plan.size, disk, &parts::find(&plan.with)?)?;
+                    machine::setup(
+                        &plan.user,
+                        plan.size,
+                        disk,
+                        &parts::find(&plan.with, &plan.user)?,
+                    )?;
                     report(&plan.user, false)
                 }
             }
@@ -136,11 +141,11 @@ fn go() -> Result<bool> {
         ["setup"] => {
             let user = user()?;
             let disk = disk.as_deref().map(|d| (d, wipe.as_deref()));
-            machine::setup(&user, size, disk, &parts::find(&with)?)?;
+            machine::setup(&user, size, disk, &parts::find(&with, &user)?)?;
             report(&user, false)
         }
         ["options"] => {
-            for (p, state) in parts::list() {
+            for (p, state) in parts::list(&user()?) {
                 let (mark, more) = match state {
                     parts::State::On => ("on", String::new()),
                     parts::State::Off => ("-", String::new()),

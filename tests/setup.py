@@ -36,9 +36,9 @@ setup = lambda *a: sh(f"sudo {BIN} setup {' '.join(a)}", ok=False)
 
 
 def screens(keys):
-    """Runs the screens in a terminal of 100 by 30 and presses these keys, one by one. What it did not get to press is in args. After five minutes they are stopped."""
+    """Runs the screens in a terminal of 100 by 30 and presses these keys, one by one. What it did not get to press is in args. After a quarter of an hour they are stopped."""
     me, other = pty.openpty(); fcntl.ioctl(other, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0)); out = b""
-    p = subprocess.Popen(["bash", "-c", f"sudo timeout --foreground -s KILL 300 {BIN}"], stdin=other, stdout=other, stderr=other, start_new_session=True); os.close(other)
+    p = subprocess.Popen(["bash", "-c", f"sudo timeout --foreground -s KILL 900 {BIN}"], stdin=other, stdout=other, stderr=other, start_new_session=True); os.close(other)
     while True:
         ready = select.select([me], [], [], 1)[0]
         try: more = os.read(me, 65536) if ready else b""
@@ -122,9 +122,22 @@ state = lambda: {l.split()[1]: l.split()[0] for l in sh(f"{BIN} options").stdout
 sh("sudo swapoff -a && sudo systemctl unmask sleep.target suspend.target hibernate.target hybrid-sleep.target && sudo systemctl disable --now apt-daily.timer apt-daily-upgrade.timer && echo 'APT::Periodic::Unattended-Upgrade \"0\";' | sudo tee /etc/apt/apt.conf.d/20auto-upgrades; echo 'APT::Periodic::Enable \"0\";' | sudo tee /etc/apt/apt.conf.d/15off")
 p = setup("--with", "swap,nonsense"); check("an unknown option stops it before anything changes", p.returncode and "nonsense" in p.stderr and state()["swap"] == "-", p)
 if old: p = setup("--with", "wayland"); check("Wayland says what it needs", p.returncode and "24.04" in p.stderr and state()["wayland"] == "no", p)
-ALL = "tools,x11,swap,awake,updates" + ("" if old else ",wayland")
+# what GitHub's machines have already, and something of the person's own in the way
+sh("sudo rm -f /usr/local/bin/{node,npm,npx,bun,bunx,go,gofmt,uv,uvx}; echo mine | sudo tee /usr/local/bin/bun; sudo apt-get remove -y -q -o DPkg::Lock::Timeout=600 google-chrome-stable firefox; true")
+p = setup("--with", "tools,languages"); check("a program of your own is not replaced", p.returncode and "/usr/local/bin/bun is there already" in p.stderr and sh("cat /usr/local/bin/bun").stdout == "mine\n", p); sh("sudo rm /usr/local/bin/bun")
+ALL = "updates,tools,languages,rust,chrome,firefox,x11,swap,awake" + ("" if old else ",wayland")
 p = setup("--with", ALL); check("sets up all options", p.returncode == 0 and all(state()[i] == "on" for i in ALL.split(",")), p)
 p = setup("--with", ALL); check("again: changes nothing", p.returncode == 0 and not p.stdout.startswith("changed"), p)
+service = lambda cmd: sh(f"sudo systemd-run --wait --pipe -q --uid=$(id -u) bash -c {shlex.quote(cmd)}", ok=False)
+p = service("node --version && npm --version && bun --version && go version && uv --version && cargo --version && cargo clippy --version && kache --version"); check("a service finds the languages without a login", p.returncode == 0 and "go version go" in p.stdout and "kache " in p.stdout, p)
+p = service("cd $(mktemp -d) && echo 22 >.nvmrc && node --version"); check("a project's own version counts", p.stdout.startswith("v22."), p)
+sh("sudo useradd -m other; [ -e /usr/bin/node ] || printf '#!/bin/sh\necho theirs\n' | sudo install /dev/stdin /usr/bin/node"); p = sh("sudo -iu other node --version", ok=False); check("other users keep the system's own", p.returncode == 0 and p.stdout == sh("/usr/bin/node --version").stdout, p)
+new = "cd $(mktemp -d /srv/agents/p.XXXX) && cargo init -q --name p && cargo add -q regex && s=$(date +%s%N) && cargo build -q && echo $((($(date +%s%N) - s) / 1000000))"; a, b = service(new), service(new)
+check(f"a second Rust project reuses the first one's work: {b.stdout.strip()} ms after {a.stdout.strip()}", a.returncode == b.returncode == 0 and int(b.stdout) * 2 < int(a.stdout) and os.path.isdir(AGENTS + "/.kache"), b)
+for b, shot in ("google-chrome-stable", "--screenshot=a.png"), ("firefox", "--screenshot $PWD/a.png"): p = service(f"cd $(mktemp -d) && timeout 90 {b} --headless {shot} about:blank; file a.png; readlink -f $(command -v {b})"); check(f"{b} takes a picture, and is no snap", "PNG image" in p.stdout and "snap" not in p.stdout, p)
+p = sh("sudo unattended-upgrade --dry-run -v", ok=False); check("security updates include the browsers", "site=dl.google.com" in p.stdout + p.stderr and "site=packages.mozilla.org" in p.stdout + p.stderr, p)
+lock = subprocess.Popen(["sudo", "python3", "-c", "import fcntl, time; f = open('/var/lib/apt/lists/lock', 'w'); fcntl.lockf(f, fcntl.LOCK_EX); print(flush=True); time.sleep(8)"], stdout=subprocess.PIPE)
+sh("sudo apt-get remove -y -q -o DPkg::Lock::Timeout=600 jq"); lock.stdout.readline(); p = setup("--with", "tools"); check("waits for whoever is installing, and says so", p.returncode == 0 and "waiting for " in p.stderr and "changed  installed ripgrep, jq" in p.stdout, p); lock.wait()
 ours = lambda: any(l.endswith("/stellaros/swap") or l == "/var/elsewhere/swap" for l in sh("swapon --show=NAME --noheadings").stdout.split()); was = ours(); sh("sudo swapoff -a"); gone = not ours(); p = sh("sudo stat -Lc '%a %U' /var/lib/stellaros/swap; sudo swapon -a", ok=False); check("swap: nobody else reads it, and it comes back as at a start", was and gone and ours() and p.stdout == "600 root\n", p)
 sh("sudo swapoff -a; set -- $(df -B1 --output=avail,size /var/lib/stellaros/ | tail -1); sudo fallocate -l $(($1 - $2 / 5)) /var/lib/stellaros/filler"); p = setup("--with", "swap"); check("a full disk: an older swap file of ours is used again", p.returncode == 0 and ours(), p); sh("sudo rm /var/lib/stellaros/filler")
 sh("sudo systemctl stop apt-daily.timer"); off = state()["updates"]; p = setup("--with", "updates"); check("a stopped timer for updates is noticed and started", off == "-" and p.returncode == 0 and state()["updates"] == "on", p)
@@ -137,4 +150,7 @@ xdotool mousemove 30 40 && xdotool getmouselocation && import -window root s.png
 if not old:
     p = sh("""export XDG_RUNTIME_DIR=$(mktemp -d) WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman; cd $XDG_RUNTIME_DIR; labwc >l.log 2>&1 & sleep 3; export WAYLAND_DISPLAY=$(cd $XDG_RUNTIME_DIR; ls | grep -E '^wayland-[0-9]+$'); cd $XDG_RUNTIME_DIR; grim s.png && identify s.png
 wayvnc 127.0.0.1 5972 >w.log 2>&1 & sleep 2; timeout 2 bash -c 'head -c 3 </dev/tcp/127.0.0.1/5972'; echo; cat l.log w.log >&2; kill %1 %2""", ok=False); check("a Wayland screen starts, takes a picture and can be watched", " PNG " in p.stdout and "RFB" in p.stdout, p)
+# undone too, with the README's commands
+undo = readme.split("To take the languages and Rust back")[1].split("```bash\n")[1].split("```")[0]
+sh("kache daemon stop", ok=False); p = sh("set -e\n" + undo.replace("apt remove", "apt-get remove -y -q -o DPkg::Lock::Timeout=600")); check("the README says how to take the languages back", state()["languages"] == state()["rust"] == "-" and not sh("find /usr/local/bin -lname /usr/bin/mise").stdout and not os.path.exists(os.path.expanduser("~/.local/share/mise")), p)
 print("all passed")
