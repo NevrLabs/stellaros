@@ -26,7 +26,8 @@ const OK: Color = Color::Rgb(134, 214, 142);
 const WARN: Color = Color::Rgb(240, 198, 116);
 const BAD: Color = Color::Rgb(240, 113, 120);
 const TABS: [&str; 4] = ["Check", "Disks", "Choose", "Review"];
-const GROUPS: [&str; 3] = ["Screens", "Dependencies", "Running it"];
+/// Three columns of boxes.
+const GROUPS: [&[&str]; 3] = [&["Screens"], &["Dependencies", "Browsers"], &["Running it"]];
 const UPGRADE: &str = "sudo stellaros upgrade";
 
 /// What the person chose, in the words of `setup`.
@@ -138,7 +139,7 @@ impl App {
             about: format!("{} · {cores} cores · {memory:.0} GB ", upgrade::release().2),
             checks,
             disks: disks::list()?,
-            parts: parts::list()
+            parts: parts::list(&user)
                 .into_iter()
                 .map(|(p, s)| (p, s.clone(), p.advised && s == State::Off))
                 .collect(),
@@ -221,7 +222,7 @@ impl App {
             self.checks.len(),
             self.disks.len() + self.first_disk(),
             self.parts.len(),
-            1,
+            self.changes().len(),
         ][self.tab];
         let row = &mut self.rows[self.tab];
         match (self.tab, key) {
@@ -263,6 +264,10 @@ impl App {
                 return Some(End::Apply(self.plan()));
             }
             _ => {}
+        }
+        if self.tab != 3 {
+            // Review opens at its top: a disk that is wiped comes first there.
+            self.rows[3] = 0;
         }
         None
     }
@@ -371,12 +376,7 @@ impl App {
         };
         let mut k = vec![Span::from(" ")];
         let always = [("up/down", "move"), ("left/right", "screen")];
-        let always = if self.tab == 3 {
-            &always[1..]
-        } else {
-            &always[..]
-        };
-        for (a, b) in keys.iter().chain(always).chain(&[("q", "quit")]) {
+        for (a, b) in keys.iter().chain(&always).chain(&[("q", "quit")]) {
             k.push(format!(" {a} ").fg(BG).bg(DIM));
             k.push(format!(" {b}  ").fg(TEXT));
         }
@@ -610,7 +610,20 @@ impl App {
     fn draw_choose(&self, f: &mut Frame, area: Rect) {
         let [boxes, more] = Layout::vertical([Fill(1), Length(6)]).areas(area);
         let columns: [Rect; 3] = Layout::horizontal([Fill(1); 3]).spacing(1).areas(boxes);
-        for (group, column) in GROUPS.iter().zip(columns) {
+        let boxes = GROUPS.iter().zip(columns).flat_map(|(groups, column)| {
+            let mut high: Vec<_> = groups
+                .iter()
+                .map(|g| {
+                    Length(2 + 2 * self.parts.iter().filter(|(p, ..)| p.group == *g).count() as u16)
+                })
+                .collect();
+            high.pop();
+            high.push(Fill(1));
+            groups
+                .iter()
+                .zip(Layout::vertical(high).split(column).to_vec())
+        });
+        for (group, area) in boxes {
             let mut text = vec![];
             for (i, (p, state, on)) in self.parts.iter().enumerate() {
                 if p.group != *group {
@@ -618,7 +631,7 @@ impl App {
                 }
                 let (mark, note) = match state {
                     State::On => ("[x] ".fg(DIM), "there already"),
-                    State::No(_) => (" -  ".fg(BAD), "not on this system"),
+                    State::No(_) => (" -  ".fg(BAD), "not possible here"),
                     State::Off if *on => ("[x] ".fg(OK), p.short),
                     State::Off => ("[ ] ".fg(DIM), p.short),
                 };
@@ -630,7 +643,7 @@ impl App {
                 });
                 text.push(Line::from(format!("    {note}").fg(DIM)));
             }
-            say(f, column, panel(group), text);
+            say(f, area, panel(group), text);
         }
         if let Some((p, state, _)) = self.parts.get(self.rows[2]) {
             let mut text = vec![Line::from(p.about)];
@@ -650,9 +663,12 @@ impl App {
             .spacing(1)
             .areas(top);
         let changes = self.changes();
+        // Borders, the head, and the line under it.
+        let fits = usize::from(l.height.saturating_sub(4));
         let title = match changes.len() {
             0 => "Nothing to change".into(),
             1 => "1 change".into(),
+            n if n > fits => format!("{n} changes, up/down shows all"),
             n => format!("{n} changes"),
         };
         let rows = changes.iter().map(|(sign, what, place, undo)| {
@@ -671,10 +687,8 @@ impl App {
         let head = Row::new(["", "Change", "Where", "Undo"]);
         let place = if narrow { Length(0) } else { Fill(1) };
         let table = Table::new(rows, [Length(1), Length(26), place, Length(17)])
-            .header(head.fg(DIM).bottom_margin(1))
-            .column_spacing(2)
-            .block(panel(&title));
-        f.render_widget(table, l);
+            .header(head.fg(DIM).bottom_margin(1));
+        self.table(f, l, table, &title);
         let wiped = match self.place {
             Place::Whole(i) => self.disks[i].path.as_str().fg(BAD).bold(),
             _ => "none".fg(OK).bold(),
@@ -844,11 +858,15 @@ mod tests {
         ));
         a.parts.iter_mut().for_each(|p| p.2 = true);
         (a.place, a.tab) = (Place::Part, 3);
-        let s = seen(&a, 80, 24);
-        for (_, what, ..) in a.changes() {
-            assert!(s.contains(&what), "{what} is not in\n{s}");
+        // More than fit at once: it says so, and going down shows each.
+        assert!(seen(&a, 80, 24).contains("15 changes, up/down shows all"));
+        for (i, (_, what, ..)) in a.changes().into_iter().enumerate() {
+            let s = seen(&a, 80, 24);
+            assert!(a.rows[3] == i && s.contains(&what), "{what} is not in\n{s}");
+            press(&mut a, &[Down]);
         }
-        assert!(s.contains("Attach it at every start"));
+        press(&mut a, &[Char('1'), Char('4')]);
+        assert_eq!(a.rows[3], 0);
         a.place = Place::There;
         let s = seen(&a, 80, 24);
         assert!(!s.contains("Renew") && !s.contains("the agents' folder"));
@@ -934,6 +952,19 @@ mod tests {
 
     #[test]
     fn every_part_has_its_box() {
-        assert!(parts::PARTS.iter().all(|p| GROUPS.contains(&p.group)));
+        assert!(
+            parts::PARTS
+                .iter()
+                .all(|p| GROUPS.concat().contains(&p.group))
+        );
+        let mut a = app();
+        a.tab = 2;
+        let s = seen(&a, 80, 24);
+        assert!(
+            parts::PARTS
+                .iter()
+                .all(|p| s.contains(p.name) && s.contains(p.short)),
+            "{s}"
+        );
     }
 }

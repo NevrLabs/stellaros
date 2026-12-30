@@ -4,7 +4,7 @@ use crate::parts::{self, Part};
 use crate::{Error, Result, disks, err, run, upgrade};
 use serde::Serialize;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -125,11 +125,51 @@ pub fn agents_have_disk() -> bool {
             fs => fs == "btrfs",
         }
 }
+/// The program that is installing packages now. apt waits for it without a word, and `apt-get update` not at all.
+fn apt_in_use() -> Option<String> {
+    let locks = text("/proc/locks");
+    let files = ["/var/lib/dpkg/lock-frontend", "/var/lib/apt/lists/lock"];
+    files.iter().find_map(|file| {
+        let inode = format!(":{}", fs::metadata(file).ok()?.ino());
+        locks.lines().find_map(|l| {
+            let l: Vec<_> = l.split_whitespace().collect();
+            let [_, "POSIX", _, "WRITE", pid, id, ..] = l[..] else {
+                return None;
+            };
+            // Another disk can have the same inode number.
+            let has = |p: PathBuf| fs::read_link(p).is_ok_and(|p| p == Path::new(file));
+            let mut open = fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten();
+            (id.ends_with(&inode) && open.any(|d| has(d.path())))
+                .then(|| text(format!("/proc/{pid}/comm")))
+        })
+    })
+}
 pub fn install(packages: &[&str]) -> Result<()> {
+    for second in 0..600 {
+        let Some(who) = apt_in_use() else { break };
+        if second == 0 {
+            eprintln!(
+                "waiting for {who}, which is installing packages now. This can take minutes ..."
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
     eprintln!("installing {} ...", packages.join(", "));
     run(Command::new("apt-get").args(["update", "-q"]))?;
     run(Command::new("apt-get")
         .args(["install", "-y", "-q", "--no-install-recommends"])
+        // Only then does Google's package look at its source again.
+        .args(
+            packages
+                .contains(&crate::parts::DEB)
+                .then_some("--reinstall"),
+        )
+        // Ubuntu's own Firefox, which is the snap, has a higher number than Mozilla's. Nothing else may go back.
+        .args(
+            packages
+                .contains(&"firefox")
+                .then_some("--allow-downgrades"),
+        )
         .args(["-o", "DPkg::Lock::Timeout=600"])
         .args(packages)
         .env("DEBIAN_FRONTEND", "noninteractive"))
@@ -501,7 +541,7 @@ pub fn setup(
     }
     if parts
         .iter()
-        .any(|p| p.id == "swap" && p.state() != parts::State::On)
+        .any(|p| p.id == "swap" && p.state(user) != parts::State::On)
     {
         let planned = size_gb.filter(|_| !Path::new(IMAGE).exists());
         parts::swap_gb(planned.unwrap_or(0))?;
@@ -582,7 +622,7 @@ pub fn setup(
         ));
     }
     for p in parts {
-        p.add()?;
+        p.add(user)?;
     }
     Ok(())
 }
@@ -602,6 +642,12 @@ fn make_image(size_gb: u64) -> Result<()> {
     }
     let tmp = format!("{IMAGE}.new"); // only a finished image gets the real name
     let _ = fs::remove_file(&tmp);
+    // From the start: who has opened it once can read on, whatever its mode is later.
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
     let made = run(Command::new("fallocate").args(["-l", &size.to_string(), &tmp]))
         .and_then(|_| run(Command::new("mkfs.btrfs").args(["-q", "-K", &tmp])));
     if let Err(e) = made {
