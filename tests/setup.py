@@ -137,6 +137,8 @@ p = service("cd $(mktemp -d) && echo 22 >.nvmrc && node --version"); check("a pr
 sh("sudo useradd -m other; [ -e /usr/bin/node ] || printf '#!/bin/sh\necho theirs\n' | sudo install /dev/stdin /usr/bin/node"); p = sh("sudo -iu other node --version", ok=False); check("other users keep the system's own", p.returncode == 0 and p.stdout == sh("/usr/bin/node --version").stdout, p)
 p = sh("cd $(mktemp -d /srv/agents/r.XXXX) && echo 20 >.nvmrc && sudo node --version; sudo ls /root/.local/share/mise", ok=False); check("root does not run what an agent chose", p.stdout == sh("/usr/bin/node --version").stdout, p)
 p = service("cd $(mktemp -d) && echo 18 >.nvmrc && MISE_OFFLINE=1 timeout 20 node --version"); check("a version that cannot be had does not go round in circles", p.returncode != 124, p)
+p = service("export HOME=$(mktemp -d); node --version && npm --version && go version && uv --version && cargo --version && kache --version"); check("found with another HOME, as tests often have", p.returncode == 0 and "kache " in p.stdout, p)
+p = service("env -i PATH=/usr/local/bin:/usr/bin:/bin bash -c 'node --version && cargo --version'"); check("and with none", p.returncode == 0 and "cargo " in p.stdout, p)
 sh("sudo useradd -M nohome"); p = setup("--user", "nohome", "--with", "languages"); check("a user without a home stops it before anything changes", p.returncode and "no home folder" in p.stderr and "changed" not in p.stdout, p)
 new = "cd $(mktemp -d /srv/agents/p.XXXX) && cargo init -q --name p && cargo add -q regex && s=$(date +%s%N) && cargo build -q && echo $((($(date +%s%N) - s) / 1000000))"; a, b = service(new), service(new)
 check(f"a second Rust project reuses the first one's work: {b.stdout.strip()} ms after {a.stdout.strip()}", a.returncode == b.returncode == 0 and int(b.stdout) * 2 < int(a.stdout) and os.path.isdir(AGENTS + "/.kache"), b)
@@ -163,5 +165,6 @@ wayvnc 127.0.0.1 5972 >w.log 2>&1 & sleep 2; timeout 2 bash -c 'head -c 3 </dev/
 # undone too, with the README's commands
 def undo_of(what): return sh("set -e\n" + readme.split(what)[1].split("```bash\n")[1].split("```")[0].replace("apt remove", "apt-get remove -y -q -o DPkg::Lock::Timeout=600"), ok=False)
 sh("kache daemon stop", ok=False); p = undo_of("To take the languages and Rust back"); check("the README says how to take the languages back", p.returncode == 0 and state()["languages"] == state()["rust"] == "-" and not sh("find /usr/local/bin -lname '*stellaros*'").stdout and not os.path.exists(os.path.expanduser("~/.local/share/mise")), p)
-p = undo_of("To take the browsers back"); check("and the browsers", p.returncode == 0 and state()["chrome"] == state()["firefox"] == "-" and not sh("ls -d /etc/apt/*/*stellaros* /etc/apt/sources.list.d/google-chrome*", ok=False).stdout, p)
+p = undo_of("To take Chrome back"); check("and Chrome, which leaves Firefox alone", p.returncode == 0 and state()["chrome"] == "-" and state()["firefox"] == "on", p)
+p = undo_of("To take Firefox back"); check("and Firefox", p.returncode == 0 and state()["firefox"] == "-" and not sh("ls -d /etc/apt/preferences.d/*stellaros* /etc/apt/sources.list.d/google-chrome*", ok=False).stdout, p)
 print("all passed")

@@ -81,16 +81,22 @@ sudo extrepo disable mise                                       # not if you had
 sudo apt remove mise                                            # not if you had mise
 ```
 
-To take the browsers back. If you keep one, leave out its lines, and the last one:
+To take Chrome back, if you did not have it before:
 
 ```bash
 sudo apt remove google-chrome-stable
 sudo rm -f /etc/apt/sources.list.d/google-chrome.*
+```
+
+To take Firefox back, if you did not have Mozilla's before:
+
+```bash
 sudo apt remove firefox
 sudo extrepo disable mozilla                                    # not if you added Mozilla's source yourself
 sudo rm -f /etc/apt/preferences.d/stellaros-firefox
-sudo rm -f /etc/apt/apt.conf.d/52stellaros-browsers
 ```
+
+With neither of them left, `sudo rm /etc/apt/apt.conf.d/52stellaros-browsers` too: it is what gives them security updates.
 
 For the kernel limits, delete `/etc/sysctl.d/90-stellaros.conf` and restart.
 

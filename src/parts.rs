@@ -45,9 +45,20 @@ const RUNNER: (&str, &str) = (
 # From stellaros: the languages of the user the agents run as. Root and all others get the system's own.
 name=${0##*/}
 mine=$HOME/.local/share/mise/shims/$name
-if [ "$(id -u)" != 0 ] && [ -x "$mine" ] && [ "$STELLAROS_RUN" != "$$ $name" ]; then
-  export STELLAROS_RUN="$$ $name"
-  exec "$mine" "$@"
+if [ "$(id -u)" != 0 ] && [ "$STELLAROS_RUN" != "$$ $name" ]; then
+  if ! [ -x "$mine" ]; then
+    # Started with no HOME, or with another one, as tests often do.
+    home=$(getent passwd "$(id -u)" | cut -d: -f6)
+    mine=$home/.local/share/mise/shims/$name
+    if [ -x "$mine" ]; then
+      export HOME="${HOME:-$home}" MISE_DATA_DIR="$home/.local/share/mise" MISE_CONFIG_DIR="$home/.config/mise"
+      export MISE_STATE_DIR="$home/.local/state/mise" MISE_RUSTUP_HOME="$home/.rustup" MISE_CARGO_HOME="$home/.cargo"
+    fi
+  fi
+  if [ -x "$mine" ]; then
+    export STELLAROS_RUN="$$ $name"
+    exec "$mine" "$@"
+  fi
 fi
 [ -x "/usr/bin/$name" ] && exec "/usr/bin/$name" "$@"
 echo "$name is not there for $(id -un), only for the user the agents run as" >&2
