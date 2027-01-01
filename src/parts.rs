@@ -1,7 +1,7 @@
 //! What a person can choose on top of the basics. Each part knows whether it is there, and checks itself after it is added.
 
-use crate::machine::{self, GB, changed, fs_of, room};
-use crate::{Result, disks, err, run, upgrade};
+use crate::machine::{self, AGENTS, GB, changed, fs_of, room};
+use crate::{Result, disks, err, run};
 use serde::Serialize;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -11,108 +11,37 @@ use std::process::Command;
 const SWAP: &str = "/var/lib/stellaros/swap";
 const UPDATES: &str = "/etc/apt/apt.conf.d/20auto-upgrades";
 const TIMERS: [&str; 2] = ["apt-daily.timer", "apt-daily-upgrade.timer"];
-/// Debian and Ubuntu only update their own packages by themselves, and an old browser is a danger.
-const BROWSER_UPDATES: (&str, &str) = (
-    "/etc/apt/apt.conf.d/52stellaros-browsers",
-    "Unattended-Upgrade::Origins-Pattern { \"site=dl.google.com\"; \"site=packages.mozilla.org\"; };\n",
+/// Nix, and what it made of our list. What is in there belongs to root, so everyone may run it.
+pub const NIX: &str = "/nix/var/nix/profiles/default/bin/nix";
+const LIST: &str = "/nix/var/nix/profiles/stellaros";
+/// Where the list comes from. Only versions that passed the full test get there.
+const SOURCE: &str = "github:NevrLabs/stellaros";
+const INSTALLER: (&str, &str) = (
+    "https://github.com/NixOS/nix-installer/releases/download/2.35.4/nix-installer-x86_64-linux",
+    "60f39200fc2690bcf4da7ba3f8b2e4dee0118f487bc9f41cd4e153d1a02dce77",
 );
-pub const DEB: &str = "/var/lib/stellaros/chrome.deb";
-/// Here Google's package remembers that it added its source once, and then never does again, even if it is gone.
-const CHROME_ONCE: &str = "/etc/default/google-chrome";
-const CHROME: &str = "https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb";
-/// Ubuntu's own package of that name only fetches the snap, and has a higher number.
-const FIREFOX: (&str, &str) = (
-    "/etc/apt/preferences.d/stellaros-firefox",
-    "Package: firefox\nPin: origin packages.mozilla.org\nPin-Priority: 1001\n",
+const FEATURES: &str = "extra-experimental-features = nix-command flakes";
+/// Lets the browsers from the list use their sandbox, where Ubuntu forbids it. Copies, because AppArmor goes by a
+/// file's date, and in the Nix store all have the same. One line, because the daily service runs it too.
+const RULES: &str = "[ -e /etc/apparmor.d/abi/4.0 ] && [ -e /sys/module/apparmor ] || exit 0; \
+    for f in /nix/var/nix/profiles/stellaros/etc/apparmor.d/*; do \
+    [ -e \"$f\" ] || continue; t=/etc/apparmor.d/${f##*/}; \
+    cp \"$f\" \"$t\" && apparmor_parser -r \"$t\" || exit 1; done";
+const RENEWAL: &str = "/etc/systemd/system/stellaros-renew.service";
+const RENEW: &str = "stellaros-renew.timer";
+const TIMER: (&str, &str) = (
+    "/etc/systemd/system/stellaros-renew.timer",
+    "[Unit]\nDescription=Newer versions of what stellaros installed, every day\n\n[Timer]\nOnCalendar=daily\nRandomizedDelaySec=4h\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n",
 );
 const KACHE: (&str, &str) = (
     "/etc/kache/config.toml",
     "# On the agents' disk, because only there it shares its files with the repos.\n[cache]\nlocal_store = \"/srv/agents/.kache\"\n",
 );
-
-/// Programs that mise keeps in the home of the user the agents run as.
-struct Mise {
-    /// In ~/.config/mise/conf.d. Never overwritten: the person may want another version.
-    file: &'static str,
-    config: &'static str,
-    /// Linked in /usr/local/bin, so that they are found without a login too, as by a service.
-    programs: &'static [&'static str],
-}
-/// What the links lead to. mise finds the version for the folder it is started in, so an agent's file there decides
-/// what runs: never for root. If mise has nothing, it looks for the next program of that name and can find this again,
-/// as the same process.
-const RUNNER: (&str, &str) = (
-    "/usr/local/lib/stellaros/run",
-    r#"#!/bin/sh
-# From stellaros: the languages of the user the agents run as. Root and all others get the system's own.
-name=${0##*/}
-mine=$HOME/.local/share/mise/shims/$name
-if [ "$(id -u)" != 0 ] && [ "$STELLAROS_RUN" != "$$ $name" ]; then
-  if ! [ -x "$mine" ]; then
-    # Started with no HOME, or with another one, as tests often do.
-    home=$(getent passwd "$(id -u)" | cut -d: -f6)
-    mine=$home/.local/share/mise/shims/$name
-    if [ -x "$mine" ]; then
-      export HOME="${HOME:-$home}" MISE_DATA_DIR="$home/.local/share/mise" MISE_CONFIG_DIR="$home/.config/mise"
-      export MISE_STATE_DIR="$home/.local/state/mise" MISE_RUSTUP_HOME="$home/.rustup" MISE_CARGO_HOME="$home/.cargo"
-    fi
-  fi
-  if [ -x "$mine" ]; then
-    export STELLAROS_RUN="$$ $name"
-    exec "$mine" "$@"
-  fi
-fi
-[ -x "/usr/bin/$name" ] && exec "/usr/bin/$name" "$@"
-echo "$name is not there for $(id -un), only for the user the agents run as" >&2
-exit 127
-"#,
-);
-const LANGUAGES: Mise = Mise {
-    file: "stellaros-languages.toml",
-    config: r#"[tools]
-node = "lts"
-bun = "latest"
-go = "latest"
-uv = "latest"
-
-[settings]
-# A project's own .nvmrc, go.mod or rust-toolchain.toml counts. The same line is in the file for Rust: the last one wins.
-idiomatic_version_file_enable_tools = ["node", "bun", "go", "rust"]
-"#,
-    programs: &[
-        "node", "npm", "npx", "bun", "bunx", "go", "gofmt", "uv", "uvx",
-    ],
-};
-/// What `npm install -g` and `cargo install` add, for whoever logs in. Last, so that it hides nothing.
+/// What `npm install -g`, `uv tool`, `cargo install` and `go install` add, for whoever logs in. Last, so that it hides nothing.
 const LOGIN: (&str, &str) = (
-    "/etc/profile.d/stellaros-mise.sh",
-    "PATH=\"$PATH:$HOME/.local/share/mise/shims:$HOME/.cargo/bin\"\n",
+    "/etc/profile.d/stellaros.sh",
+    "PATH=\"$PATH:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/go/bin\"\n",
 );
-const RUST: Mise = Mise {
-    file: "stellaros-rust.toml",
-    config: r#"[tools]
-rust = "stable"
-"github:kunobi-ninja/kache" = "latest"
-
-[settings]
-# A project's own .nvmrc, go.mod or rust-toolchain.toml counts. The same line is in the file for languages: the last one wins.
-idiomatic_version_file_enable_tools = ["node", "bun", "go", "rust"]
-
-[env]
-RUSTC_WRAPPER = "kache"
-"#,
-    programs: &[
-        "cargo",
-        "rustc",
-        "rustup",
-        "rustfmt",
-        "cargo-fmt",
-        "cargo-clippy",
-        "clippy-driver",
-        "rustdoc",
-        "kache",
-    ],
-};
 const SLEEP: [&str; 5] = [
     "sleep.target",
     "suspend.target",
@@ -139,8 +68,12 @@ pub struct Part {
     /// Good for nearly every machine.
     #[serde(skip)]
     pub advised: bool,
+    /// From Ubuntu or Debian.
     #[serde(skip)]
     packages: &'static [&'static str],
+    /// From our list, where the part has the same name. Linked in /usr/local/bin, so that a service finds them too.
+    #[serde(skip)]
+    pub programs: &'static [&'static str],
 }
 
 pub const PARTS: [Part; 10] = [
@@ -150,15 +83,12 @@ pub const PARTS: [Part; 10] = [
         about: "Xvnc and Openbox, for agents. Installed, not started",
         short: "Xvnc and Openbox",
         group: "Screens",
-        place: "packages",
-        undo: "remove packages",
+        place: "/nix, /usr/local",
+        undo: "see the README",
         advised: true,
-        packages: &[
-            "tigervnc-standalone-server",
-            "openbox",
-            "xdotool",
-            "imagemagick",
-            "fonts-dejavu-core",
+        packages: &["fontconfig", "fonts-dejavu-core"],
+        programs: &[
+            "Xvnc", "openbox", "xdotool", "import", "identify", "convert",
         ],
     },
     Part {
@@ -167,40 +97,37 @@ pub const PARTS: [Part; 10] = [
         about: "labwc and wayvnc, for agents, X11 apps too. Installed, not started",
         short: "labwc and wayvnc",
         group: "Screens",
-        place: "packages",
-        undo: "remove packages",
+        place: "/nix, /usr/local",
+        undo: "see the README",
         advised: true,
-        packages: &[
-            "labwc",
-            "wayvnc",
-            "xwayland",
-            "wtype",
-            "grim",
-            "fonts-dejavu-core",
-        ],
+        packages: &["fontconfig", "fonts-dejavu-core"],
+        programs: &["labwc", "wayvnc", "wayvncctl", "Xwayland", "wtype", "grim"],
     },
     Part {
         id: "tools",
         name: "Small tools",
-        about: "ripgrep, jq, fdfind",
-        short: "rg, jq, fdfind",
+        about: "ripgrep, jq, fd",
+        short: "rg, jq, fd",
         group: "Dependencies",
-        place: "packages",
-        undo: "remove packages",
+        place: "/nix, /usr/local",
+        undo: "see the README",
         advised: true,
-        packages: &["ripgrep", "jq", "fd-find"],
+        packages: &[],
+        programs: &["rg", "jq", "fd"],
     },
     Part {
         id: "languages",
         name: "Node, Bun, Go, uv",
-        about: "current versions, and uv gets Python. A project that asks for another version gets it",
+        about: "current versions, and uv gets Python. go.mod can ask for a newer Go",
         short: "uv gets Python",
         group: "Dependencies",
-        place: "~/.config, /usr/local",
+        place: "/nix, /usr/local",
         undo: "see the README",
         advised: true,
-        // Node does not start without libatomic1, and Debian 12 does not have it.
-        packages: &["mise", "libatomic1"],
+        packages: &[],
+        programs: &[
+            "node", "npm", "npx", "bun", "bunx", "go", "gofmt", "uv", "uvx",
+        ],
     },
     Part {
         id: "rust",
@@ -208,10 +135,21 @@ pub const PARTS: [Part; 10] = [
         about: "stable Rust, a C compiler, and one build cache for all projects",
         short: "one build cache",
         group: "Dependencies",
-        place: "~/.config, /usr/local",
+        place: "/nix, /usr/local",
         undo: "see the README",
         advised: true,
-        packages: &["mise", "build-essential", "pkg-config"],
+        packages: &["build-essential", "pkg-config"],
+        programs: &[
+            "cargo",
+            "rustc",
+            "rustup",
+            "rustfmt",
+            "cargo-fmt",
+            "cargo-clippy",
+            "clippy-driver",
+            "rustdoc",
+            "kache",
+        ],
     },
     Part {
         id: "chrome",
@@ -219,10 +157,17 @@ pub const PARTS: [Part; 10] = [
         about: "from Google. Also brings what Playwright's own Chromium needs to run",
         short: "for Playwright too",
         group: "Browsers",
-        place: "packages, /etc/apt",
+        place: "/nix, /usr/local",
         undo: "see the README",
         advised: true,
-        packages: &["google-chrome-stable"],
+        packages: &[
+            "libnss3",
+            "libgbm1",
+            "libgtk-3-bin",
+            "libasound2-dev",
+            "fonts-dejavu-core",
+        ],
+        programs: &["google-chrome-stable"],
     },
     Part {
         id: "firefox",
@@ -230,10 +175,11 @@ pub const PARTS: [Part; 10] = [
         about: "from Mozilla, not as a snap",
         short: "not as a snap",
         group: "Browsers",
-        place: "packages, /etc/apt",
+        place: "/nix, /usr/local",
         undo: "see the README",
         advised: false,
-        packages: &["firefox"],
+        packages: &["fontconfig", "fonts-dejavu-core"],
+        programs: &["firefox"],
     },
     Part {
         id: "swap",
@@ -245,6 +191,7 @@ pub const PARTS: [Part; 10] = [
         undo: "swapoff, fstab",
         advised: true,
         packages: &[],
+        programs: &[],
     },
     Part {
         id: "awake",
@@ -256,6 +203,7 @@ pub const PARTS: [Part; 10] = [
         undo: "systemctl unmask",
         advised: false,
         packages: &[],
+        programs: &[],
     },
     Part {
         id: "updates",
@@ -267,6 +215,7 @@ pub const PARTS: [Part; 10] = [
         undo: "switch off there",
         advised: true,
         packages: &["unattended-upgrades"],
+        programs: &[],
     },
 ];
 
@@ -335,141 +284,168 @@ fn write(file: (&str, &str)) -> Result<()> {
     }
     Ok(fs::write(file.0, file.1)?)
 }
-/// Does apt get packages from there? Also if it has not fetched its list yet.
-fn has_source(site: &str) -> bool {
-    run(Command::new("apt-get").args(["update", "--print-uris"])).is_ok_and(|o| o.contains(site))
+fn link(program: &str) -> String {
+    format!("/usr/local/bin/{program}")
 }
-/// Debian's own list of package sources of other makers, with their keys.
-fn add_source(name: &str, site: &str) -> Result<()> {
-    // Twice the same source with another key file, and apt refuses to do anything at all.
-    if has_source(site) {
+fn from_list(program: &str) -> String {
+    format!("{LIST}/bin/{program}")
+}
+fn is_ours(program: &str) -> bool {
+    fs::read_link(link(program)).is_ok_and(|to| to == Path::new(&from_list(program)))
+}
+fn nix(args: &[&str]) -> Result<String> {
+    run(Command::new(NIX).env("NIX_CONFIG", FEATURES).args(args))
+}
+fn install_nix() -> Result<()> {
+    if Path::new(NIX).exists() {
         return Ok(());
     }
-    machine::install(&["extrepo", "ca-certificates"])?;
-    run(Command::new("extrepo").args(["enable", name]))?;
-    changed(format!("the package source of {name} is on"));
+    machine::install(&["curl", "ca-certificates"])?;
+    fs::create_dir_all("/var/lib/stellaros")?;
+    let file = "/var/lib/stellaros/nix-installer";
+    run(Command::new("curl").args(["-fsSL", "--proto", "=https", "-o", file, INSTALLER.0]))?;
+    if !run(Command::new("sha256sum").arg(file))?.starts_with(INSTALLER.1) {
+        return err("the download of Nix is not the one we know, so it is not used");
+    }
+    fs::set_permissions(file, fs::Permissions::from_mode(0o755))?;
+    let args = [
+        "install",
+        "linux",
+        "--no-confirm",
+        "--no-modify-profile",
+        "--extra-conf",
+        FEATURES,
+    ];
+    run(Command::new(file).args(args))?;
+    fs::remove_file(file)?;
+    // rustup uses nix-store to keep what its toolchains need.
+    for p in ["nix", "nix-store", "nix-shell", "nix-build"] {
+        if fs::symlink_metadata(link(p)).is_err() {
+            std::os::unix::fs::symlink(Path::new(NIX).with_file_name(p), link(p))?;
+        }
+    }
+    changed("installed Nix in /nix");
+    Ok(())
+}
+/// The daily service. In a unit, a dollar sign is written twice.
+fn renewal() -> String {
+    let rules = RULES.replace('$', "$$");
+    format!(
+        "[Unit]\nDescription=Newer versions of what stellaros installed\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=oneshot\nNice=19\nIOSchedulingClass=idle\nEnvironment=\"NIX_CONFIG={FEATURES}\"\nExecStart={NIX} profile upgrade --all --refresh --profile {LIST}\nExecStart=/bin/sh -c '{rules}'\nExecStart={NIX} profile wipe-history --older-than 14d --profile {LIST}\nExecStart={NIX} store gc\n"
+    )
+}
+pub fn renews_daily() -> bool {
+    machine::text(RENEWAL) == renewal().trim() && units("is-enabled", "enabled", &[RENEW])
+}
+fn renew_daily() -> Result<()> {
+    if renews_daily() {
+        return Ok(());
+    }
+    write((RENEWAL, &renewal()))?;
+    write(TIMER)?;
+    run(Command::new("systemctl").arg("daemon-reload"))?;
+    run(Command::new("systemctl").args(["enable", "-q", "--now", RENEW]))?;
+    changed("programs from our list are renewed every day");
+    Ok(())
+}
+/// Does the rule for this browser fit the version that is there?
+fn may_sandbox(browser: &str) -> bool {
+    let rule = format!("/etc/apparmor.d/stellaros-{browser}");
+    let needed = ["/etc/apparmor.d/abi/4.0", "/sys/module/apparmor"];
+    !needed.iter().all(|p| Path::new(p).exists())
+        || fs::read(&rule).ok() == fs::read(format!("{LIST}{rule}")).ok()
+}
+/// An error if that cannot be told, or can never be.
+fn rust_is_there(user: &str) -> Result<bool> {
+    let script = format!("rustc --version && test -f {AGENTS}/.cargo/config.toml");
+    Ok(run(as_user(user, "sh")?.args(["-c", &script])).is_ok())
+}
+/// The person's own version and settings stay.
+fn add_rust(user: &str) -> Result<()> {
+    if !Path::new(KACHE.0).exists() {
+        write(KACHE)?;
+    }
+    eprintln!("installing Rust for {user}. This can take minutes ...");
+    let script = format!(
+        "rustc --version || rustup default stable; mkdir -p {AGENTS}/.cargo && cd {AGENTS}/.cargo && {{ test -f config.toml || printf '[build]\\nrustc-wrapper = \"kache\"\\n' >config.toml; }}"
+    );
+    run(as_user(user, "sh")?.args(["-c", &script]))?;
+    changed(format!(
+        "Rust for {user}, and kache for all projects in {AGENTS}"
+    ));
     Ok(())
 }
 
-impl Mise {
-    fn links(&self) -> impl Iterator<Item = String> {
-        let link = |p| format!("/usr/local/bin/{p}");
-        self.programs.iter().map(link)
-    }
-    fn is_ours(link: &str) -> bool {
-        fs::read_link(link).is_ok_and(|to| to == Path::new(RUNNER.0))
-    }
-    /// A program with that name that is not ours.
-    fn in_the_way(&self) -> Option<String> {
-        self.links()
-            .find(|l| fs::symlink_metadata(l).is_ok() && !Self::is_ours(l))
-    }
-    /// An error if that cannot be told, or can never be.
-    fn there(&self, user: &str) -> Result<bool> {
-        let mut shell = as_user(user, "sh")?;
-        let script = "test -x $1 && test -f .config/mise/conf.d/$0 && gone=$(mise ls --current --missing) && test -z \"$gone\"";
-        Ok(self.links().all(|l| Self::is_ours(&l))
-            && run(shell.args(["-c", script, self.file, RUNNER.0])).is_ok())
-    }
-    fn add(&self, user: &str) -> Result<()> {
-        let script = "mkdir -p .config/mise/conf.d && cd .config/mise/conf.d && { test -f $0 || printf %s \"$1\" >$0; }";
-        run(as_user(user, "sh")?.args(["-c", script, self.file, self.config]))?;
-        eprintln!("installing what ~/.config/mise asks for. This can take minutes ...");
-        run(as_user(user, "mise")?.args(["install", "--yes"]))?;
-        write(RUNNER)?;
-        fs::set_permissions(RUNNER.0, fs::Permissions::from_mode(0o755))?;
-        for l in self.links().filter(|l| !Self::is_ours(l)) {
-            std::os::unix::fs::symlink(RUNNER.0, l)?;
-        }
-        write(LOGIN)?;
-        changed(format!(
-            "{} for {user}, set in ~/.config/mise/conf.d/{}",
-            self.programs.join(", "),
-            self.file
-        ));
-        Ok(())
-    }
-}
-
 impl Part {
-    fn mise(&self) -> Option<&'static Mise> {
-        match self.id {
-            "languages" => Some(&LANGUAGES),
-            "rust" => Some(&RUST),
-            _ => None,
-        }
-    }
-    /// Where its updates come from.
-    fn site(&self) -> Option<&'static str> {
-        match self.id {
-            "chrome" => Some("dl.google.com"),
-            "firefox" => Some("packages.mozilla.org"),
-            _ => None,
-        }
-    }
     /// `user` is who the agents run as.
     pub fn state(&self, user: &str) -> State {
-        let mise = match self.mise().map(|m| m.there(user)) {
-            Some(Err(e)) => return State::No(e.0),
-            Some(Ok(there)) => there,
-            None => true,
+        let rust = if self.id == "rust" {
+            match rust_is_there(user) {
+                Err(e) => return State::No(e.0),
+                Ok(there) => there,
+            }
+        } else {
+            true
         };
         let there = installed(self.packages)
-            && self.site().is_none_or(has_source)
+            && self
+                .programs
+                .iter()
+                .all(|p| is_ours(p) && Path::new(&from_list(p)).exists())
             && match self.id {
                 "swap" => machine::memory_gb("SwapTotal:") > 0.0,
                 "awake" => sleeps_never(),
                 "updates" => updates_itself(),
-                "firefox" => firefox_is_mozillas() && Path::new(BROWSER_UPDATES.0).exists(),
-                "chrome" => Path::new(BROWSER_UPDATES.0).exists(),
-                _ => mise,
+                "chrome" | "firefox" => may_sandbox(self.id),
+                _ => rust,
             };
         if there {
             return State::On;
         }
-        let (id, version, _) = upgrade::release();
-        match (self.id, id.as_str(), version.as_str()) {
-            ("wayland", "ubuntu", "22.04") => State::No("needs Ubuntu 24.04 or later".into()),
-            ("wayland", "debian", "12") => State::No("needs Debian 13 or later".into()),
-            ("swap", ..) if swap_on_btrfs() => {
-                State::No("its file would be on btrfs. Use a partition for swap".into())
-            }
-            // On an Ubuntu desktop the snap is there, and makes way. Any other is the person's own.
-            ("firefox", ..)
-                if installed(self.packages) && !firefox_is_snap() && !firefox_is_mozillas() =>
-            {
-                State::No(
-                    "another Firefox is there already, not from Mozilla. Remove it first".into(),
-                )
-            }
-            _ => match self.mise().and_then(Mise::in_the_way) {
-                Some(l) => State::No(format!("{l} is there already, and not from stellaros")),
-                None => State::Off,
-            },
+        if self.id == "swap" && swap_on_btrfs() {
+            return State::No("its file would be on btrfs. Use a partition for swap".into());
+        }
+        if !self.programs.is_empty() && Path::new("/nix").exists() && !Path::new(NIX).exists() {
+            return State::No(format!("there is a /nix already, but no {NIX}"));
+        }
+        let in_the_way = |p: &&&str| fs::symlink_metadata(link(p)).is_ok() && !is_ours(p);
+        match self.programs.iter().find(in_the_way) {
+            Some(p) => State::No(format!(
+                "{} is there already, and not from stellaros",
+                link(p)
+            )),
+            None => State::Off,
         }
     }
 
-    /// What has to be there before its packages can be installed, and what to install then.
-    fn prepare(&self) -> Result<Vec<&'static str>> {
-        match self.id {
-            "languages" | "rust" if !installed(&["mise"]) => add_source("mise", "mise.jdx.dev")?,
-            "firefox" => {
-                add_source("mozilla", "packages.mozilla.org")?;
-                write(FIREFOX)?;
-            }
-            "chrome" => {
-                // Google's package brings its own source, so apt keeps it up to date.
-                if !has_source("dl.google.com") && Path::new(CHROME_ONCE).exists() {
-                    fs::remove_file(CHROME_ONCE)?;
-                }
-                machine::install(&["curl", "ca-certificates"])?;
-                fs::create_dir_all("/var/lib/stellaros")?;
-                run(Command::new("curl").args(["-fsSL", "--proto", "=https", "-o", DEB, CHROME]))?;
-                return Ok(vec![DEB]);
-            }
-            _ => {}
+    fn add_programs(&self) -> Result<()> {
+        install_nix()?;
+        if self
+            .programs
+            .iter()
+            .any(|p| !Path::new(&from_list(p)).exists())
+        {
+            eprintln!("fetching {}. This can take minutes ...", self.name);
+            // One that was added by an older list may lack something.
+            let _ = nix(&["profile", "remove", "--profile", LIST, self.id]);
+            // The test brings the list it tests.
+            let source = std::env::var("STELLAROS_LIST").unwrap_or(SOURCE.into());
+            let what = format!("{source}#{}", self.id);
+            nix(&["profile", "add", "--profile", LIST, &what])?;
         }
-        Ok(self.packages.to_vec())
+        for p in self.programs.iter().filter(|p| !is_ours(p)) {
+            std::os::unix::fs::symlink(from_list(p), link(p))?;
+        }
+        run(Command::new("sh").args(["-c", RULES]))?;
+        if ["languages", "rust"].contains(&self.id) {
+            write(LOGIN)?;
+        }
+        changed(format!("{} from our list", self.programs.join(", ")));
+        // Ubuntu's own updates do not know them.
+        if apt_updates_itself() {
+            renew_daily()?;
+        }
+        Ok(())
     }
 
     /// Says what it changed, as it goes.
@@ -477,27 +453,15 @@ impl Part {
         if self.state(user) == State::On {
             return Ok(());
         }
-        // A browser without its source never gets an update.
-        if !installed(self.packages)
-            || self.site().is_some_and(|s| !has_source(s))
-            || (self.id == "firefox" && firefox_is_snap())
-        {
-            machine::install(&self.prepare()?)?;
-            let _ = fs::remove_file(DEB);
+        if !installed(self.packages) {
+            machine::install(self.packages)?;
             changed(format!("installed {}", self.packages.join(", ")));
         }
-        if self.id == "rust" && !Path::new(KACHE.0).exists() {
-            write(KACHE)?;
-        }
-        if let Some(m) = self.mise() {
-            m.add(user)?;
+        if !self.programs.is_empty() {
+            self.add_programs()?;
         }
         match self.id {
-            // Also for a browser that was there already.
-            "chrome" | "firefox" if !Path::new(BROWSER_UPDATES.0).exists() => {
-                write(BROWSER_UPDATES)?;
-                changed("security updates include Chrome and Firefox");
-            }
+            "rust" => add_rust(user)?,
             "swap" => make_swap()?,
             "awake" => {
                 run(Command::new("systemctl").arg("mask").args(SLEEP))?;
@@ -516,6 +480,9 @@ impl Part {
                     .args(["enable", "-q", "--now"])
                     .args(TIMERS))?;
                 changed("the daily timers for updates run");
+                if Path::new(LIST).exists() {
+                    renew_daily()?;
+                }
             }
             _ => {}
         }
@@ -541,22 +508,15 @@ pub fn units(ask: &str, state: &str, names: &[&str]) -> bool {
         })
 }
 
-fn firefox(field: &str) -> String {
-    run(Command::new("dpkg-query").args(["-W", "-f", field, "firefox"])).unwrap_or_default()
-}
-/// Ubuntu's package that only fetches the snap.
-fn firefox_is_snap() -> bool {
-    firefox("${Version}").starts_with("1:1snap")
-}
-fn firefox_is_mozillas() -> bool {
-    firefox("${Maintainer}").ends_with("@mozilla.com>")
-}
-
 pub fn sleeps_never() -> bool {
     units("is-enabled", "masked", &SLEEP)
 }
 
+/// The system, and what came from our list.
 pub fn updates_itself() -> bool {
+    apt_updates_itself() && (!Path::new(LIST).exists() || renews_daily())
+}
+fn apt_updates_itself() -> bool {
     let all = run(Command::new("apt-config").args(["dump", "APT::Periodic"])).unwrap_or_default();
     // The value is a number of days, and 0 is never.
     let on = |key: &str, default: bool| {

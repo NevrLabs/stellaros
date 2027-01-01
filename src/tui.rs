@@ -91,6 +91,9 @@ struct App {
     small: bool,
     /// `setup` puts this version in place of an installed one.
     renews: bool,
+    nix: bool,
+    /// The service that renews what came from our list is there.
+    daily: bool,
 }
 
 pub fn start(user: String) -> Result<End> {
@@ -157,6 +160,8 @@ impl App {
             typed: None,
             small: false,
             renews: machine::renews_itself()?,
+            nix: std::path::Path::new(parts::NIX).exists(),
+            daily: parts::renews_daily(),
         })
     }
 
@@ -330,10 +335,23 @@ impl App {
             let what = "Raise kernel limits".into();
             v.push(('~', what, "90-stellaros.conf".into(), "delete that file"));
         }
+        let programs = |(p, _, on): &(&Part, State, bool)| *on && !p.programs.is_empty();
+        let programs = self.parts.iter().any(programs);
+        if programs && !self.nix {
+            let what = "Install Nix".into();
+            v.push(('+', what, "/nix".into(), "see the README"));
+        }
         for (p, _, on) in &self.parts {
             if *on {
                 v.push(('+', p.name.into(), p.place.into(), p.undo));
             }
+        }
+        let updates = |(p, state, on): &(&Part, State, bool)| {
+            p.id == "updates" && (*on || *state == State::On)
+        };
+        if programs && !self.daily && self.parts.iter().any(updates) {
+            let what = "Renew these every day".into();
+            v.push(('+', what, "systemd".into(), "see the README"));
         }
         v
     }
@@ -782,6 +800,8 @@ mod tests {
             typed: None,
             small: false,
             renews: false,
+            nix: false,
+            daily: false,
         }
     }
     fn press(a: &mut App, keys: &[KeyCode]) -> Option<End> {
@@ -859,7 +879,7 @@ mod tests {
         a.parts.iter_mut().for_each(|p| p.2 = true);
         (a.place, a.tab) = (Place::Part, 3);
         // More than fit at once: it says so, and going down shows each.
-        assert!(seen(&a, 80, 24).contains("15 changes, up/down shows all"));
+        assert!(seen(&a, 80, 24).contains("17 changes, up/down shows all"));
         for (i, (_, what, ..)) in a.changes().into_iter().enumerate() {
             let s = seen(&a, 80, 24);
             assert!(a.rows[3] == i && s.contains(&what), "{what} is not in\n{s}");

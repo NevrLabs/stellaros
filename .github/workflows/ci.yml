@@ -1,10 +1,14 @@
 name: stellaros
 on:
   pull_request:
-    paths: [src/**, tests/**, Cargo.*, .github/workflows/ci.yml]
+    paths: [src/**, tests/**, Cargo.*, flake.*, README.md, .github/workflows/ci.yml]
   push:
     branches: [main]
-    paths: [src/**, tests/**, Cargo.*, .github/workflows/ci.yml]
+    paths: [src/**, tests/**, Cargo.*, flake.*, README.md, .github/workflows/ci.yml]
+  # For list.yml: the commit to test.
+  workflow_call:
+    inputs:
+      ref: { type: string, required: true }
 permissions:
   contents: read
 jobs:
@@ -14,9 +18,10 @@ jobs:
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref }}" }
       - uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288 # v1
       # Static, so that one program runs on all of them.
       - run: rustup target add x86_64-unknown-linux-musl
