@@ -29,6 +29,9 @@ there on 27 Dec 2026, to `apps/stellarc-node/workspaces`.
 - **A desktop for people is optional.** Normally you watch and take over agents' screens remotely. A full desktop on the
   machine's own monitor can be switched on. The owner approved this and the mockup of the text interface.
 - **X11 and Wayland, side by side.** For agents that test apps, and for people who look in. See below.
+- **Nix brings the programs (31 Dec 2026).** [flake.nix](../flake.nix) is one list for everything that does not have to
+  come from Ubuntu or Debian, and later the blueprint for sandboxes too. Tried without System Manager and it is not needed:
+  that puts its own `sh` and `mount` before Ubuntu's, and reports success when a service fails.
 - **Rust, with [kache](https://github.com/kunobi-ninja/kache)** for our own builds, and on the machine for agents. Its
   cache belongs on the same btrfs volume as the repos, because only then do its files share space with them.
 

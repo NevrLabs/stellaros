@@ -158,18 +158,6 @@ pub fn install(packages: &[&str]) -> Result<()> {
     run(Command::new("apt-get").args(["update", "-q"]))?;
     run(Command::new("apt-get")
         .args(["install", "-y", "-q", "--no-install-recommends"])
-        // Only then does Google's package look at its source again.
-        .args(
-            packages
-                .contains(&crate::parts::DEB)
-                .then_some("--reinstall"),
-        )
-        // Ubuntu's own Firefox, which is the snap, has a higher number than Mozilla's. Nothing else may go back.
-        .args(
-            packages
-                .contains(&"firefox")
-                .then_some("--allow-downgrades"),
-        )
         .args(["-o", "DPkg::Lock::Timeout=600"])
         .args(packages)
         .env("DEBIAN_FRONTEND", "noninteractive"))
@@ -236,12 +224,15 @@ pub fn check(user: &str) -> Vec<Check> {
     v
 }
 
-fn kernel() -> Check {
-    let release = text("/proc/sys/kernel/osrelease");
+fn kernel_version(release: &str) -> (u32, u32) {
     let mut n = release
         .split(['.', '-'])
         .map(|x| x.parse::<u32>().unwrap_or(0));
-    let version = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+    (n.next().unwrap_or(0), n.next().unwrap_or(0))
+}
+fn kernel() -> Check {
+    let release = text("/proc/sys/kernel/osrelease");
+    let version = kernel_version(&release);
     // File::lock, id-mapped mounts and simple quotas are all there; older kernels are simply not tested.
     if version >= (6, 8) {
         ok("kernel", release)
@@ -384,7 +375,15 @@ fn image_check(l: &str) -> Check {
         );
     }
     let reserved = is_reserved();
+    let old = kernel_version(&text("/proc/sys/kernel/osrelease")) < (5, 19);
     match (reserved, block == "0") {
+        // Before 5.19, a limit of 0 does not stop fstrim. Of the systems we support, only Ubuntu 22.04 has such a kernel.
+        (true, true) if old => bad(
+            "image",
+            Level::Warn,
+            "this kernel cannot protect its reserved space: running fstrim on it by hand gives that away",
+            "sudo apt install linux-generic-hwe-22.04, then restart",
+        ),
         (true, true) if is_root() => {
             ok("image", "space reserved, and protected from disk clean-up")
         }

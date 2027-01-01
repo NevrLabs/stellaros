@@ -35,16 +35,22 @@ sudo stellaros upgrade             # to the next Ubuntu or Debian release. Says 
 With `--with` it also sets up what you choose, and then checks that it is there:
 
 - **Languages** (`languages`): Node, Bun, Go, and uv, which gets Python. **Rust** (`rust`) with a C compiler and
-  [kache](https://github.com/kunobi-ninja/kache), one build cache for all projects, on the agents' disk.
-  [mise](https://mise.jdx.dev) keeps them in the home of the user the agents run as, and `mise upgrade` renews them. A
-  project's own `.nvmrc`, `go.mod`, `rust-toolchain.toml` or `mise.toml` decides which version it gets. Root and
-  all other users keep what they have.
-- **Browsers:** Chrome (`chrome`), which also brings what Playwright's own Chromium needs to run, and Firefox (`firefox`)
-  from Mozilla, not the snap. On Ubuntu 26.04 Firefox reports that one layer of its sandbox is off.
+  [kache](https://github.com/kunobi-ninja/kache), one build cache for all projects at `/srv/agents`. A project's
+  `rust-toolchain.toml` decides which Rust it gets, and its `go.mod` can ask for a newer Go. For an older Go or another
+  Node: `GOTOOLCHAIN=go1.26.3 go build`, `npx node@22`.
+- **Browsers:** Chrome (`chrome`), which also brings what Playwright's own Chromium needs to run, and Firefox (`firefox`).
 - **Screens for agents:** programs for X11 or Wayland (`x11`, `wayland`). They are only installed; whatever runs the
-  agents starts them. `wayland` needs Ubuntu 24.04 or Debian 13.
-- **The rest:** small tools (`tools`), swap (`swap`), no sleep (`awake`), and security updates (`updates`), which then
-  include these browsers.
+  agents starts them.
+- **The rest:** small tools (`tools`), swap (`swap`), no sleep (`awake`), and security updates (`updates`).
+
+All of these programs come from [Nix](https://nixos.org), which `setup` installs first. Only the C compiler, fonts and
+some libraries come from Ubuntu or Debian. **[flake.nix](flake.nix) is the list**, and [flake.lock](flake.lock) its exact
+versions: every machine with the same list has the same programs. They are in `/nix`, belong to root, and are linked in
+`/usr/local/bin`, where they come before the system's own.
+
+Every day GitHub tries the newest versions and puts them in the list only if the whole test passes. With `updates` on, a
+machine gets the new list every day too, and then clears out what nothing in `/nix` uses any more. To go back to the
+versions before, until the next update: `sudo nix profile rollback --profile /nix/var/nix/profiles/stellaros`.
 
 It only tells you about the rest: clock, Postgres, and the browser sandbox.
 
@@ -67,36 +73,27 @@ sudo rm /var/lib/stellaros/agents.btrfs /etc/systemd/system/stellaros-storage.se
 
 If you chose Rust, its build cache is on that disk too: `kache daemon stop` first.
 
-To take the languages and Rust back, as the user the agents run as. This removes everything mise has installed for that
-user; `rustup self uninstall` before it removes Rust itself. **If you had mise or kache before, leave out the lines that
-say so:**
+To take one of them back that came from Nix, here Firefox. The names are those in `stellaros options`:
 
 ```bash
-rm -rf ~/.config/mise/conf.d/stellaros-*.toml
-sudo find /usr/local/bin -lname /usr/local/lib/stellaros/run -delete
-sudo rm -rf /usr/local/lib/stellaros /etc/profile.d/stellaros-mise.sh
+sudo nix profile remove --profile /nix/var/nix/profiles/stellaros firefox
+sudo find /usr/local/bin -lname '/nix/var/nix/profiles/stellaros/*' -xtype l -delete
+sudo rm -f /etc/apparmor.d/stellaros-firefox
+```
+
+To take them all back, with Nix. **If you had Nix, Rust or kache before, leave out the lines that say so:**
+
+```bash
+sudo systemctl disable --now stellaros-renew.timer || true      # only there with security updates
+sudo rm -f /etc/systemd/system/stellaros-renew.* /etc/apparmor.d/stellaros-* /etc/profile.d/stellaros.sh
+sudo find /usr/local/bin -lname '/nix/var/nix/profiles/stellaros/*' -delete
+sudo rm -f /nix/var/nix/profiles/stellaros*
+rm -rf /srv/agents/.cargo /srv/agents/.kache
 sudo rm -f /etc/kache/config.toml                               # not if you had kache
-rm -rf ~/.local/share/mise ~/.local/state/mise ~/.cache/mise    # not if you had mise
-sudo extrepo disable mise                                       # not if you had mise
-sudo apt remove mise                                            # not if you had mise
+rm -rf ~/.rustup                                                # not if you had Rust
+sudo find /usr/local/bin -lname '/nix/*' -delete                # not if you had Nix
+sudo /nix/nix-installer uninstall --no-confirm                  # not if you had Nix
 ```
-
-To take Chrome back, if you did not have it before:
-
-```bash
-sudo apt remove google-chrome-stable
-sudo rm -f /etc/apt/sources.list.d/google-chrome.* /etc/default/google-chrome
-```
-
-To take Firefox back, if you did not have Mozilla's before:
-
-```bash
-sudo apt remove firefox
-sudo extrepo disable mozilla                                    # not if you added Mozilla's source yourself
-sudo rm -f /etc/apt/preferences.d/stellaros-firefox
-```
-
-With neither of them left, `sudo rm /etc/apt/apt.conf.d/52stellaros-browsers` too: it is what gives them security updates.
 
 For the kernel limits, delete `/etc/sysctl.d/90-stellaros.conf` and restart.
 
@@ -104,6 +101,9 @@ For the kernel limits, delete `/etc/sysctl.d/90-stellaros.conf` and restart.
 
 - **Do not copy `agents.btrfs`** next to itself: `cp` shares the space, and it is no longer reserved.
   `sudo stellaros check` notices.
+- **On Ubuntu 22.04 with its first kernel, 5.15, do not run `fstrim` on `/srv/agents`,** nor `fstrim -a`: that gives the
+  reserved space away too. The weekly clean-up leaves it alone. `sudo apt install linux-generic-hwe-22.04` and a restart
+  bring a kernel that prevents it.
 - **Do your own backups.**
 
 [Stellarc](https://github.com/NevrLabs/stellarc) can give each agent its own copy of a repo and database on such a

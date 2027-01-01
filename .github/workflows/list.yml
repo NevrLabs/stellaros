@@ -1,0 +1,39 @@
+name: newer versions
+# Machines take the list from main every day, so only what passed the whole test may get there.
+on:
+  schedule: [{ cron: "17 3 * * *" }]
+  workflow_dispatch:
+concurrency: list
+permissions:
+  contents: read
+jobs:
+  new:
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    outputs: { ref: "${{ steps.lock.outputs.ref }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - id: lock
+        run: |
+          curl -fsSL -o nix-installer https://github.com/NixOS/nix-installer/releases/download/2.35.4/nix-installer-x86_64-linux
+          echo "60f39200fc2690bcf4da7ba3f8b2e4dee0118f487bc9f41cd4e153d1a02dce77  nix-installer" | sha256sum -c
+          chmod +x nix-installer && sudo ./nix-installer install linux --no-confirm --extra-conf "extra-experimental-features = nix-command flakes"
+          /nix/var/nix/profiles/default/bin/nix flake update
+          git diff --quiet flake.lock && exit
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "chore: newer versions in the list" flake.lock
+          git push -f origin HEAD:refs/heads/newer-versions
+          echo "ref=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+  test:
+    needs: new
+    if: needs.new.outputs.ref
+    uses: ./.github/workflows/ci.yml
+    with: { ref: "${{ needs.new.outputs.ref }}" }
+  publish:
+    needs: [new, test]
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ needs.new.outputs.ref }}", fetch-depth: 0 }
+      # Exactly the commit that was tested. Refused if main has moved on: then tomorrow.
+      - run: git push origin HEAD:refs/heads/main
